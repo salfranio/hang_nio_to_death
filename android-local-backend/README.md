@@ -16,7 +16,7 @@
    - 为保证仓库零凭据安全，`onvo` 模式下使用车辆或登录接口时需由用户在 App 内自行填入对应的 `App ID` 与 `Signing Salt`。
 4. **一站式三页交互**
    - **控制台（Dashboard）**：服务启停、一键复制后端地址 / API Key / 车控 Key、状态概览与本地回环自检；
-   - **配置（Config）**：品牌切换、手动填参、一键生成随机 64 位密钥、JSON 配置文件导入、文件选择器导入 PEM 证书链/私钥/CA，以及短信登录辅助流程；
+   - **配置（Config）**：品牌切换、一键导入配置 JSON（导入后弹窗提醒删除手机中的中转文件）、文件选择器导入 PEM 证书链/私钥/CA、手动填参与一键生成随机 64 位密钥；
    - **日志（Logs）**：实时查看本地回环请求方法、路径、HTTP 状态码、耗时与错误摘要，方便无电脑排障。
 
 ---
@@ -26,7 +26,7 @@
 ### 已实连上游并完整提供的接口
 
 - **基础健康与事件流**：`GET /healthz`、`GET /api/v1/status`、`POST /api/v1/poll`（手动轮询当前车况与周边/最近换电站）、`GET /api/v1/events`（SSE 增量实时推送，支持 `Last-Event-ID` 断点续传）。
-- **认证与自动刷新回写**：`POST /api/v1/auth/sms`、`POST /api/v1/auth/login`（短信登录成功后自动更新内存并回写本地加密配置中的 Bearer Token）。
+- **认证接口与自动刷新回写**：`POST /api/v1/auth/sms`、`POST /api/v1/auth/login` 暴露给「换电助手」客户端发起短信验证码登录；登录成功后本地网关会自动更新运行中内存并加密回写新的 Bearer Token。
 - **车辆信息、行程与 11 项远程车控**：
   - `GET /api/v1/vehicle/profile` & `/image`（含 `ETag` / `304` 与本地图片缓存）
   - `GET /api/v1/vehicle/status`、`/widget-info`、`/history`
@@ -43,11 +43,53 @@
 
 ---
 
+## 配置参数分层与 JSON 脱敏模板
+
+### 1. 参数分层（按需填写）
+
+- **最小只读必填（看车 + 查换电站 + 查行程）**：
+  - `brand`（默认 `onvo`，可选 `nio`）与 `listenPort`（默认 `8080`，范围 `1024–65535`）
+  - `apiKey`（32–512 字符；使用 JSON 导入时若留空或省略会自动随机生成）
+  - `deviceId`（32 位十六进制）、`vehicleId`、`bearerToken`
+  - `onvo` 模式另须显式填写 `appId`、`signingSalt`（`nio` 模式已内置默认值）
+- **开启 11 项远程车控附加必填**：
+  - `controlApiKey`（32–512 字符且不能与 `apiKey` 相同；JSON 导入留空时自动生成）
+  - `clientCertPem`、`clientKeyPem`、`serverCaPem`（服务端 CA 须包含签发 CA，建议两级链）
+  - 其中解锁动作（`unlock-doors`、`unlock-start`）另需填写 `controlPin`
+
+### 2. 一键导入 JSON 脱敏模板（乐道 ONVO 示例）
+
+```json
+{
+  "brand": "onvo",
+  "listenPort": 8080,
+  "apiKey": "",
+  "controlApiKey": "",
+  "appId": "<your-onvo-app-id>",
+  "appVersion": "2.10.0",
+  "modelType": "L90",
+  "deviceId": "<your-32-hex-device-id>",
+  "vehicleId": "<your-vehicle-id>",
+  "bearerToken": "<your-bearer-token>",
+  "signingSalt": "<your-onvo-signing-salt>",
+  "controlPin": "<optional-6-digit-pin>",
+  "clientCertPem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+  "clientKeyPem": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+  "serverCaPem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"
+}
+```
+
+- **仅看车查站**：可直接删掉或留空 `controlPin` 与三个 `*Pem` 字段。
+- **字段兼容**：JSON 导入器同时兼容 `.env` 风格大写键名（如 `NIO_BRAND`、`NIO_BEARER_TOKEN`、`NIO_SIGNING_SALT`、`NIO_CONTROL_TLS_CERT_PEM` 等）以及 `\n` 转义的单行 PEM 字符串。
+- **文件清理**：通过系统文件选择器导入完成后，请按弹窗提示**立即删除手机中的中转 JSON 文件**，避免明文凭据留在下载目录。
+
+---
+
 ## 配合「换电助手」安卓端使用步骤
 
 1. 在手机上安装 **换电本地后端** 与 **[换电助手](../android/README.md)**。
 2. 打开「换电本地后端 → 配置」：
-   - 保持品牌 `onvo`（或切换为 `nio`），填写设备 `Device ID`（32 位十六进制）、`Vehicle ID`、`App ID`、`Signing Salt` 与 `Bearer Token`（或使用短信验证码获取），或者直接通过 JSON 导入；
+   - 保持品牌 `onvo`（或切换为 `nio`），通过「一键导入配置 JSON」直接导入，或手动填写 `Device ID`（32 位十六进制）、`Vehicle ID`、`App ID`、`Signing Salt` 与 `Bearer Token`（也可先启动服务后通过「换电助手」调本地短信登录接口刷新 Token）；
    - 点击生成随机 `API Key`；如需使用 11 项远程车控，再生成一个**不同的** `车控 Key`，并导入 mTLS 客户端证书 PEM、客户端私钥 PEM、服务端 CA PEM 及车控 `PIN`；
    - 点击保存后，切回「控制台」启动本地服务并运行一次「本地回环自检」确认配置就绪。
 3. 打开「换电助手 → 设置」：

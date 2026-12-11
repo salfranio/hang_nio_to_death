@@ -1,6 +1,6 @@
 # 换电助手 Android 客户端（NIO / 乐道 ONVO）
 
-面向主干 Rust 后端的原生 Kotlin + Jetpack Compose 客户端，支持 **NIO 蔚来** 与 **ONVO 乐道**（含 `60 / 85 kWh` 电池与 `widget-info 404` 静默兼容），并在单个 APK 内支持一键秒切双视觉风格。
+原生 Kotlin + Jetpack Compose 客户端，同时兼容手机「换电本地后端」与云端多租户 Rust 后端，支持 **NIO 蔚来** 与 **ONVO 乐道**（含 `60 / 85 kWh` 电池与 `widget-info 404` 静默兼容），并在单个 APK 内支持一键秒切双视觉风格。
 
 ## 核心特性
 

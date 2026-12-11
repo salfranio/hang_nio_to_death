@@ -6,6 +6,66 @@
 
 ---
 
+## 安卓端界面一览（实车运行效果）
+
+以下截图均为 2025 款乐道 L90 实车运行界面（Material You 深色模式，顶栏支持一键无重启切换为「经典质感」高密度风格；地点文字与坐标均已脱敏）：
+
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/01-vehicle-overview.jpg" width="100%" alt="爱车总览与实时遥测"><br>
+      <strong>爱车总览与实时遥测</strong><br>
+      <sub>L90 渲染图、SOC/双续航、SSE 实时连接与内外温度</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/02-vehicle-control-map.jpg" width="100%" alt="快捷车控与车辆定位"><br>
+      <strong>快捷车控与车辆定位</strong><br>
+      <sub>解锁/空调/寻车、高德 GCJ-02 底图与缩放控件</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/03-station-overview.jpg" width="100%" alt="换电站实时状态"><br>
+      <strong>换电站实时状态</strong><br>
+      <sub>5.0 站标签、满电/充电/空仓、排队数与抵达电耗估算</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/04-station-onvo-batteries.jpg" width="100%" alt="乐道 60 / 85 kWh 仓位"><br>
+      <strong>乐道 60 / 85 kWh 仓位</strong><br>
+      <sub>共享站按容量筛选、逐仓电量与充电进度</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/05-station-pricing.jpg" width="100%" alt="分时计费与电价表"><br>
+      <strong>分时计费与电价表</strong><br>
+      <sub>电费/服务费拆分、下时段预告与全天分时电价</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/06-station-search.jpg" width="100%" alt="选站与周边探索"><br>
+      <strong>选站与周边探索</strong><br>
+      <sub>自动匹配最近站、车旁周边站与全国站名搜索</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/07-trip-track.jpg" width="100%" alt="行程 GPS 轨迹明细"><br>
+      <strong>行程 GPS 轨迹明细</strong><br>
+      <sub>官方轨迹还原、领航占比、电耗与最高/均速</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/08-trip-list.jpg" width="100%" alt="全部行程与能耗"><br>
+      <strong>全部行程与能耗</strong><br>
+      <sub>按时间倒序汇总里程、耗时与百公里电耗</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/android-showcase/09-energy-insights.jpg" width="100%" alt="补能洞察与权益"><br>
+      <strong>补能洞察与权益</strong><br>
+      <sub>30 天费用/电量拆分、每日签到与可用优惠券</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 两种后端运行方式怎么选
 
 | 维度 | 方案一：安卓本地后端（免电脑 / 零服务器） | 方案二：云端 Rust 后端（24h 常驻 / 完整数据） |
@@ -43,7 +103,7 @@
 
 ### 方式一：纯手机免电脑体验（推荐新人）
 
-1. 从本分支的 **GitHub Releases** 或 **Actions Artifacts** 下载并安装两个 APK：
+1. 登录 GitHub 后，从本仓库 **Actions → `Android` / `Android Local Backend` → Artifacts** 下载并安装两个 APK（待打版本 Tag 后也会同步挂入 **GitHub Releases** 免登录直接下载）：
    - 客户端：**换电助手**（`android-foss-release-apk`）
    - 本地网关：**换电本地后端**（`android-local-backend-release-apk`）
 2. 打开「换电本地后端」，选择品牌（默认 `onvo` 乐道），填入账号/设备/App 参数（或通过内建短信登录），生成并保存 API Key 后启动服务。
@@ -63,6 +123,28 @@ docker compose up -d --build
 
 2. 若需对外暴露给手机公网访问，请在 Rust 后端前方部署 HTTPS 反向代理并保留 `API_KEY`（及独立的 `NIO_CONTROL_API_KEY`）；开启远程车控时按 [backend/README.md](backend/README.md) 挂载只读 mTLS 证书、私钥、服务端 CA 与 `0600` PIN 文件。
 3. 在安卓客户端填入云端 HTTPS 地址与密钥即可共享全天候历史采集数据。
+
+---
+
+## 适配进度与路线图
+
+### 已完成（已基于 2025 款乐道 L90 实车验证）
+
+- [x] 乐道多品牌后端架构（`NIO_BRAND=onvo`、SHA-256 签名、`app-alps` 短信登录与响应 AES 解密）
+- [x] Poseidon 车辆列表、L90 实时车况与车辆画像/图片缓存
+- [x] 换电站搜索、车旁周边站、共享站 `60 / 85 kWh` 乐道电池包识别与分时电价
+- [x] 行程列表与官方 GPS 轨迹读取（`/api/1/vehicle/{vid}/journey_merge/timing_journeys`）
+- [x] 乐道 `icar.onvo.cn:4430` mTLS 远程车控（已实车验证解锁、空调、守卫模式等指令链路）
+- [x] 原生 Android 客户端（经典质感 / Material You 单 APK 秒切、MapLibre + 高德中文底图、Glance 1×2 / 2×2 / 4×2 微件、快捷设置磁贴、Android 16 实时进度通知）
+- [x] 独立安卓本地回环后端 `android-local-backend`（`127.0.0.1` 免电脑直连，含 mTLS 车控、SSE 与 Keystore 加密存储）
+
+### 进行中 / 待适配规划
+
+- [ ] 乐道扩展远控能力（前备箱、尾门、车载冰箱、方向盘加热、遮阳帘、远程充电启停与 SOC 上限等）
+- [ ] 乐道一键换电下单适配（扩展 `battery_cap_level` 支持 `5=60 kWh` / `6=85 kWh` 并完成实车下单协议验证）
+- [ ] 乐道发送目的地到车机适配（调研 `POST /api/1/infotainment/push/poi`；原蔚来 `/app/api/pe/v1/route/send-vehicle` 在乐道端返回 404）
+- [ ] Android 客户端 120Hz 滚动与列表渲染性能专项优化（Baseline Profile、地图容器解耦、位图缓存等）
+- [ ] 手机本地后端功能增强与首次正式 Release 打包发布
 
 ---
 

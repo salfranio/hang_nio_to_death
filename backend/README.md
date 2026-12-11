@@ -149,7 +149,7 @@ HTTPS 反向代理，保留 `API_KEY`，不要直接暴露 Rust 端口。
 | `NIO_CONTROL_ALLOW_SHARED_API_KEY` | `false` | 仅显式设为 `true` 时允许与普通 API Key 相同；调用车控仍需两个请求头 |
 | `NIO_SWAP_MODEL_TYPE` | `ET5T` | 真实下单使用的车型；由服务端配置，客户端不能覆盖 |
 | `NIO_SWAP_MODEL_TYPE_YEAR` | `G1.2` | 真实下单发送的 `model_type_year`，需与车辆年款一致（如 2026 款 ES8 为 `G1.1`）；只允许字母、数字和点 |
-| `NIO_SWAP_TARGET_BATTERY_CAP_LEVEL` | `1` | 目标电池档位，允许 1、2 或 8（8 为 102 kWh 电池）；由服务端配置，客户端不能覆盖 |
+| `NIO_SWAP_TARGET_BATTERY_CAP_LEVEL` | `1` | 目标电池档位，允许 1、2 或 8（8 为 102 kWh 电池）；由服务端配置，客户端不能覆盖（当前暂未开放乐道 5=60 kWh / 6=85 kWh 档位下单） |
 | `SERVICE_ORDER_URL` | 空 | 服务订单完整 HTTPS URL；配置后启用订单轮询 |
 | `SERVICE_ORDER_ACCESS_TOKEN` | 空 | 服务订单 Bearer Token；未填时沿用 `NIO_BEARER_TOKEN` |
 | `SERVICE_ORDER_HEADERS_JSON` | `{}` | 可选的服务订单请求头 JSON |
@@ -178,6 +178,32 @@ HTTPS 反向代理，保留 `API_KEY`，不要直接暴露 Rust 端口。
 关于乐道车控的几个协议差异说明：
 - **车辆兼容性检查**：乐道 Poseidon `switch/cars` 扁平车辆数组通常不含 `e2e_type`，而是使用 `dk_cert_mode="ecc"`；后端会严格按当前 `NIO_VEHICLE_ID` 匹配车辆，若 `e2e_type` 存在仍要求为 `0`。
 - **服务端证书链**：`icar.onvo.cn:4430` 仅下发叶子证书，不下发中间证书；`NIO_CONTROL_CA_PATH` 指向的 PEM 文件必须包含签发 CA（建议直接使用上游 `/api/1/mobile/trustchain` 返回的两级链）。
+
+#### 乐道最小 `.env` 脱敏示例
+
+```dotenv
+# ===== 最小只读运行（看车 / 换电站 / 行程）=====
+BIND_ADDR=127.0.0.1:8080
+DATABASE_URL=postgres://nio_swap_history:<your-db-password>@127.0.0.1:5432/nio_swap_history
+API_KEY=<your-64-hex-api-key>
+
+NIO_BRAND=onvo
+NIO_APP_ID=<your-onvo-app-id>
+NIO_SIGNING_SALT=<your-onvo-signing-salt>
+NIO_APP_VERSION=2.10.0
+NIO_DEVICE_ID=<your-32-hex-device-id>
+NIO_VEHICLE_ID=<your-vehicle-id>
+NIO_BEARER_TOKEN=<your-bearer-token>
+NIO_SWAP_MODEL_TYPE=L90
+STATION_URL_TEMPLATE=https://app-alps.nio.com/alps/app/bff/map/resources/v1/swap/{station_id}?device_id={device_id}&app_id={app_id}&app_ver={app_version}&region={region}&lang={language}&timestamp=0&sign=placeholder
+
+# ===== 可选：开启 11 项 mTLS 远程车控（4 个凭据文件须只读挂载且私钥/PIN 为 0600）=====
+# NIO_CONTROL_API_KEY=<your-separate-64-hex-control-key>
+# NIO_CONTROL_TLS_CERT_PATH=/run/nio-control/tls-certificate.pem
+# NIO_CONTROL_TLS_KEY_PATH=/run/nio-control/tls-private-key.pem
+# NIO_CONTROL_CA_PATH=/run/nio-control/server-ca.pem
+# NIO_CONTROL_PIN_FILE=/run/nio-control/pin.env
+```
 
 
 `STATION_URL` 与 `STATION_HEADERS_JSON` 必须同时配置。服务会为已验证的

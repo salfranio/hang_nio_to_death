@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">换电本地后端</string>
+    <string name="notification_channel_server_name">本地 API 网关服务</string>
+    <string name="notification_channel_server_desc">保持本地回环 HTTP 与 SSE 网关服务持续运行，供换电助手直连</string>
+    <string name="notification_action_stop">停止服务</string>
+</resources>

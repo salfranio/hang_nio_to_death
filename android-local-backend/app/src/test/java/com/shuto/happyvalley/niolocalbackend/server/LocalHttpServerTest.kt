@@ -35,26 +35,25 @@ import com.shuto.happyvalley.niolocalbackend.upstream.VehicleControlClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
-import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
 import io.ktor.server.testing.testApplication
-import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import okio.BufferedSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,6 +64,7 @@ import org.junit.Test
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class LocalHttpServerTest {
@@ -207,6 +207,7 @@ class LocalHttpServerTest {
         val server = MockWebServer()
         val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
         var currentSoc = 82.0
+        var currentSampleTimeMs = 1700000000000L
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val p = request.path.orEmpty()
@@ -217,7 +218,7 @@ class LocalHttpServerTest {
                             "server_time": 1700000100,
                             "data": {
                                 "vehicle_id": "veh-1",
-                                "position_status": {"latitude": 31.2304, "longitude": 121.4737, "sample_time": 1700000000000},
+                                "position_status": {"latitude": 31.2304, "longitude": 121.4737, "sample_time": $currentSampleTimeMs},
                                 "soc_status": {"soc": $currentSoc, "remaining_range": 420.0, "remaining_actual_range": 340.0},
                                 "exterior_status": {"mileage": 12345.0, "vehicle_state": 2},
                                 "hvac_status": {"temperature": 22.0, "outside_temperature": 18.0}
@@ -262,8 +263,9 @@ class LocalHttpServerTest {
             assertEquals(HttpStatusCode.OK, statusRes2.status)
             assertEquals(1L, runtime.sseHub.latestId())
 
-            // Changed SOC emits vehicle_changed
+            // Changed SOC and sample_time emit vehicle_changed and append second history snapshot
             currentSoc = 84.0
+            currentSampleTimeMs = 1700000060000L
             val statusRes3 = client.get("/api/v1/vehicle/status") {
                 header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
             }
@@ -312,6 +314,34 @@ class LocalHttpServerTest {
                 header(HttpHeaders.IfNoneMatch, "\"${profile.imageSha256}\"")
             }
             assertEquals(HttpStatusCode.NotModified, notModified.status)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun nioWidgetInfoForwardsUpstreamJson() = testApplication {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.path.orEmpty().startsWith("/app/api/icar/v2/widget/info")) {
+                    MockResponse().setBody("""{"result_code":"success","data":{"status":{"vehicle_id":"veh-1"}}}""")
+                } else {
+                    MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val cfg = testConfig(brand = "nio")
+            val (runtime, _) = createRuntime(cfg, server.url("").toString().trimEnd('/'))
+            application { configureLocalHttpServer(runtime) }
+
+            val res = client.get("/api/v1/vehicle/widget-info") {
+                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
+            }
+            assertEquals(HttpStatusCode.OK, res.status)
+            assertTrue(res.bodyAsText().contains("\"veh-1\""))
         } finally {
             server.shutdown()
         }
@@ -679,43 +709,59 @@ class LocalHttpServerTest {
     }
 
     @Test
-    fun sseStreamsReadyHeartbeatReplayAndResync() = testApplication {
-        val server = MockWebServer()
-        server.start()
-        val cfg = testConfig()
+    fun sseStreamsReadyHeartbeatReplayAndResync() = runBlocking {
+        val mockServer = MockWebServer()
+        mockServer.start()
+        val freePort = ServerSocket(0).use { it.localPort }.coerceAtLeast(1024)
+        val cfg = testConfig().copy(listenPort = freePort)
         val (runtime, _) = createRuntime(
             config = cfg,
-            mockBaseUrl = server.url("").toString().trimEnd('/'),
+            mockBaseUrl = mockServer.url("").toString().trimEnd('/'),
             heartbeatIntervalMs = 50L
         )
+        val engine = embeddedServer(CIO, port = freePort, host = "127.0.0.1") {
+            configureLocalHttpServer(runtime)
+        }
+        val sseClient = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
         try {
-            application { configureLocalHttpServer(runtime) }
+            engine.start(wait = false)
+            val baseUrl = "http://127.0.0.1:$freePort"
 
-            client.prepareGet("/api/v1/events") {
-                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
-            }.execute { response ->
-                assertEquals(HttpStatusCode.OK, response.status)
-                assertTrue(response.headers[HttpHeaders.ContentType].orEmpty().contains("text/event-stream", ignoreCase = true))
-                val channel = response.bodyAsChannel()
-                val readyLines = readSseFrameLines(channel)
+            val unauthReq = Request.Builder().url("$baseUrl/api/v1/events").get().build()
+            sseClient.newCall(unauthReq).execute().use { resp ->
+                assertEquals(401, resp.code)
+            }
+
+            val connectReq = Request.Builder()
+                .url("$baseUrl/api/v1/events")
+                .header("Authorization", "Bearer ${cfg.apiKey}")
+                .header("Accept", "text/event-stream")
+                .get()
+                .build()
+            sseClient.newCall(connectReq).execute().use { response ->
+                assertEquals(200, response.code)
+                assertTrue(response.header("Content-Type").orEmpty().contains("text/event-stream", ignoreCase = true))
+                val source = response.body!!.source()
+                val readyLines = readSseFrameLines(source)
                 assertTrue(readyLines.any { it == "event: ready" })
                 val readyData = readyLines.first { it.startsWith("data:") }.removePrefix("data:").trim()
                 val readyPayload = LocalBackendJson.decodeFromString<SseEventPayload>(readyData)
                 assertEquals(1, readyPayload.schemaVersion)
                 assertEquals("initial_connect", readyPayload.reason)
 
-                val heartbeatLine = withTimeout(2_000L) {
-                    var found: String? = null
-                    while (found == null) {
-                        val line = channel.readUTF8Line() ?: break
-                        if (line.startsWith(":")) found = line
-                    }
-                    found
+                var heartbeatLine: String? = null
+                while (heartbeatLine == null) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.startsWith(":")) heartbeatLine = line
                 }
                 assertEquals(": heartbeat", heartbeatLine)
 
                 runtime.sseHub.publish("vehicle_changed", "test_push_1")
-                val ev1Lines = readSseFrameLines(channel)
+                val ev1Lines = readSseFrameLines(source)
                 assertTrue(ev1Lines.any { it == "id: 1" })
                 assertTrue(ev1Lines.any { it == "event: vehicle_changed" })
             }
@@ -723,31 +769,51 @@ class LocalHttpServerTest {
             runtime.sseHub.publish("station_changed", "test_push_2")
 
             // Reconnect with Last-Event-ID: 1 -> replays only id 2
-            client.prepareGet("/api/v1/events") {
-                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
-                header("Last-Event-ID", "1")
-            }.execute { response ->
-                val channel = response.bodyAsChannel()
-                val replayLines = readSseFrameLines(channel)
+            val replayReq = Request.Builder()
+                .url("$baseUrl/api/v1/events")
+                .header("Authorization", "Bearer ${cfg.apiKey}")
+                .header("Accept", "text/event-stream")
+                .header("Last-Event-ID", "1")
+                .get()
+                .build()
+            sseClient.newCall(replayReq).execute().use { response ->
+                assertEquals(200, response.code)
+                val replayLines = readSseFrameLines(response.body!!.source())
                 assertTrue(replayLines.any { it == "id: 2" })
                 assertTrue(replayLines.any { it == "event: station_changed" })
             }
 
             // Reconnect with bad cursor -> emits resync
-            client.prepareGet("/api/v1/events") {
-                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
-                header("Last-Event-ID", "bad-cursor")
-            }.execute { response ->
-                val channel = response.bodyAsChannel()
-                val resyncLines = readSseFrameLines(channel)
+            val badCursorReq = Request.Builder()
+                .url("$baseUrl/api/v1/events")
+                .header("Authorization", "Bearer ${cfg.apiKey}")
+                .header("Accept", "text/event-stream")
+                .header("Last-Event-ID", "bad-cursor")
+                .get()
+                .build()
+            sseClient.newCall(badCursorReq).execute().use { response ->
+                assertEquals(200, response.code)
+                val resyncLines = readSseFrameLines(response.body!!.source())
                 assertTrue(resyncLines.any { it == "event: resync" })
                 val resyncData = resyncLines.first { it.startsWith("data:") }.removePrefix("data:").trim()
                 val payload = LocalBackendJson.decodeFromString<SseEventPayload>(resyncData)
                 assertEquals("cursor_unavailable", payload.reason)
             }
+
+            // Expired cursor window in SseEventHub emits resync
+            val smallHub = SseEventHub(replayLimit = 2)
+            smallHub.publish("vehicle_changed", "e1")
+            smallHub.publish("vehicle_changed", "e2")
+            smallHub.publish("vehicle_changed", "e3")
+            val expiredSub = smallHub.subscribe("0")
+            assertTrue(expiredSub.initialFrames.single().second.contains("event: resync"))
+            expiredSub.close()
         } finally {
             runtime.sseHub.closeAll()
-            server.shutdown()
+            engine.stop(50L, 200L)
+            sseClient.dispatcher.executorService.shutdown()
+            sseClient.connectionPool.evictAll()
+            mockServer.shutdown()
         }
     }
 
@@ -865,16 +931,14 @@ class LocalHttpServerTest {
         }
     }
 
-    private suspend fun readSseFrameLines(channel: ByteReadChannel): List<String> {
+    private fun readSseFrameLines(source: BufferedSource): List<String> {
         val lines = mutableListOf<String>()
-        withTimeout(3_000L) {
-            while (true) {
-                val line = channel.readUTF8Line() ?: break
-                if (line.isEmpty()) {
-                    if (lines.isNotEmpty()) break
-                } else if (!line.startsWith(":")) {
-                    lines.add(line)
-                }
+        while (true) {
+            val line = source.readUtf8Line() ?: break
+            if (line.isEmpty()) {
+                if (lines.isNotEmpty()) break
+            } else if (!line.startsWith(":")) {
+                lines.add(line)
             }
         }
         return lines

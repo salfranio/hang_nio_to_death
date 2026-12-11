@@ -217,6 +217,8 @@ class ConfigValidationTest {
             LocalBackendConfig(
                 brand = "nio",
                 apiKey = validApiKey,
+                appVersion = "",
+                modelType = "",
                 controlPin = "112233\r\n"
             )
         )
@@ -226,6 +228,15 @@ class ConfigValidationTest {
         assertEquals("6.9.0", nioCfg.appVersion)
         assertEquals("ET5T", nioCfg.modelType)
         assertEquals("112233", nioCfg.controlPin)
+
+        val importedNioDefaults = LocalBackendConfig.parseImportJson(
+            """{"brand":"nio","apiKey":"$validApiKey"}"""
+        )
+        assertTrue(importedNioDefaults.isSuccess)
+        val importedNio = importedNioDefaults.getOrThrow()
+        assertEquals("10002", importedNio.appId)
+        assertEquals("6.9.0", importedNio.appVersion)
+        assertEquals("ET5T", importedNio.modelType)
     }
 
     @Test

@@ -46,7 +46,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import io.ktor.utils.io.ByteReadChannel
-import io.ktor.utils.io.readLine
+import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -707,7 +707,7 @@ class LocalHttpServerTest {
                 val heartbeatLine = withTimeout(2_000L) {
                     var found: String? = null
                     while (found == null) {
-                        val line = channel.readLine() ?: break
+                        val line = channel.readUTF8Line() ?: break
                         if (line.startsWith(":")) found = line
                     }
                     found
@@ -869,7 +869,7 @@ class LocalHttpServerTest {
         val lines = mutableListOf<String>()
         withTimeout(3_000L) {
             while (true) {
-                val line = channel.readLine() ?: break
+                val line = channel.readUTF8Line() ?: break
                 if (line.isEmpty()) {
                     if (lines.isNotEmpty()) break
                 } else if (!line.startsWith(":")) {

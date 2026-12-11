@@ -27,37 +27,34 @@ class SseEventHub(
     private val lock = Any()
     private var nextId: Long = 0L
     private val history = ArrayDeque<SseEvent>(replayLimit.coerceAtLeast(1))
-    private val subscribers = LinkedHashSet<Subscriber>()
-
-    private inner class Subscriber {
-        val channel = Channel<SseEvent>(capacity = replayLimit.coerceAtLeast(16))
-        val lagged = AtomicBoolean(false)
-    }
+    private val subscribers = LinkedHashSet<SseSubscription>()
 
     inner class SseSubscription internal constructor(
-        private val subscriber: Subscriber,
         val initialFrames: List<Pair<Long, String>>,
         val initialLastSent: Long
     ) {
-        suspend fun streamTo(channel: ByteWriteChannel) {
+        internal val channel = Channel<SseEvent>(capacity = replayLimit.coerceAtLeast(16))
+        internal val lagged = AtomicBoolean(false)
+
+        suspend fun streamTo(writeChannel: ByteWriteChannel) {
             var lastSent = initialLastSent
             try {
                 for ((frameId, frame) in initialFrames) {
-                    channel.writeStringUtf8(frame)
+                    writeChannel.writeStringUtf8(frame)
                     if (frameId > lastSent) {
                         lastSent = frameId
                     }
                 }
-                channel.flush()
+                writeChannel.flush()
 
                 val effectiveHeartbeatMs = heartbeatIntervalMs.coerceAtLeast(1L)
                 while (currentCoroutineContext().isActive) {
                     val received: ChannelResult<SseEvent>? = withTimeoutOrNull(effectiveHeartbeatMs) {
-                        subscriber.channel.receiveCatching()
+                        channel.receiveCatching()
                     }
                     if (received == null) {
-                        channel.writeStringUtf8(HEARTBEAT_FRAME)
-                        channel.flush()
+                        writeChannel.writeStringUtf8(HEARTBEAT_FRAME)
+                        writeChannel.flush()
                         continue
                     }
                     if (received.isClosed) {
@@ -67,11 +64,11 @@ class SseEventHub(
                     if (event.id <= lastSent) {
                         continue
                     }
-                    val wasLagged = subscriber.lagged.getAndSet(false)
+                    val wasLagged = lagged.getAndSet(false)
                     if (wasLagged || event.id != lastSent + 1L) {
                         var latest = event.id
                         while (true) {
-                            val drained = subscriber.channel.tryReceive().getOrNull() ?: break
+                            val drained = channel.tryReceive().getOrNull() ?: break
                             if (drained.id > latest) {
                                 latest = drained.id
                             }
@@ -80,13 +77,13 @@ class SseEventHub(
                         val resyncRevision = maxOf(latest, hubLatest)
                         lastSent = resyncRevision
                         val reason = if (wasLagged) "consumer_lag" else "event_gap"
-                        channel.writeStringUtf8(formatControlFrame("resync", resyncRevision, reason))
-                        channel.flush()
+                        writeChannel.writeStringUtf8(formatControlFrame("resync", resyncRevision, reason))
+                        writeChannel.flush()
                         continue
                     }
                     lastSent = event.id
-                    channel.writeStringUtf8(formatEventFrame(event))
-                    channel.flush()
+                    writeChannel.writeStringUtf8(formatEventFrame(event))
+                    writeChannel.flush()
                 }
             } finally {
                 close()
@@ -95,9 +92,9 @@ class SseEventHub(
 
         fun close() {
             synchronized(lock) {
-                subscribers.remove(subscriber)
+                subscribers.remove(this)
             }
-            subscriber.channel.close()
+            channel.close()
         }
     }
 
@@ -131,11 +128,10 @@ class SseEventHub(
     fun activeSubscriberCount(): Int = synchronized(lock) { subscribers.size }
 
     fun subscribe(lastEventId: String?): SseSubscription {
-        val subscriber = Subscriber()
         val initialFrames = mutableListOf<Pair<Long, String>>()
         val initialLastSent: Long
+        val subscription: SseSubscription
         synchronized(lock) {
-            subscribers.add(subscriber)
             val latest = nextId
             val oldest = history.firstOrNull()?.id ?: 0L
             if (lastEventId == null) {
@@ -156,16 +152,17 @@ class SseEventHub(
                     initialFrames.add(latest to formatControlFrame("resync", latest, "cursor_unavailable"))
                 }
             }
+            subscription = SseSubscription(
+                initialFrames = initialFrames,
+                initialLastSent = initialLastSent
+            )
+            subscribers.add(subscription)
         }
-        return SseSubscription(
-            subscriber = subscriber,
-            initialFrames = initialFrames,
-            initialLastSent = initialLastSent
-        )
+        return subscription
     }
 
     fun closeAll() {
-        val active: List<Subscriber>
+        val active: List<SseSubscription>
         synchronized(lock) {
             active = subscribers.toList()
             subscribers.clear()

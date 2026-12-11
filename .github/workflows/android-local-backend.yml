@@ -2,7 +2,12 @@ name: Android Local Backend
 
 on:
   push:
-    branches: ["feat/android-local-backend"]
+    branches: ["onvo-android", "feat/android-local-backend"]
+    paths:
+      - "android-local-backend/**"
+      - ".github/workflows/android-local-backend.yml"
+  pull_request:
+    branches: ["onvo-android"]
     paths:
       - "android-local-backend/**"
       - ".github/workflows/android-local-backend.yml"

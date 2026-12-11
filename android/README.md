@@ -28,12 +28,17 @@
 - **`amap`（高德插件槽位）**：保留商业高德 SDK 接入槽位与独立源集，仓库不内置任何商业 API Key。本地如需注入高德 Key，可通过环境变量或 Gradle 属性传入：
 
 ```bash
-AMAP_API_KEY=your_own_amap_key ./gradlew :app:assembleAmapDebug
+AMAP_API_KEY=your_own_amap_key gradle :app:assembleAmapDebug
 ```
+
+## 连接后端（二选一）
+
+- **方案一：零服务器手机本地体验（[换电本地后端](../android-local-backend/README.md)）** — 在同一台手机安装「换电本地后端」APK 并启动服务，在本 App 设置页填入 `http://127.0.0.1:8080` 与对应密钥即可直接看车、查站与远控。
+- **方案二：自建云服务器 24h 常驻（[Rust 云端后端](../backend/README.md)）** — 自托管 PostgreSQL + Rust 后端并配好 HTTPS 反向代理后，填入公网/内网服务地址与密钥即可使用完整历史行程、充电曲线、30 天统计、自动签到与 MCP 能力。
 
 ## 构建与 CI APK 获取
 
-- GitHub Actions 工作流（`.github/workflows/android.yml`）会在每次推送至 `feat/android-client` 或 `main`（涉及 `android/**` 变更）时自动运行单元测试、Android Lint、`amap` 变体编译检查，并构建 **`android-foss-debug-apk`** 与 **`android-foss-release-apk`**（若配置了仓库签名 Secrets 则自动使用持久正式签名，未配置时回落为 Debug 签名以便本地/个人验证）。
+- GitHub Actions 工作流（`.github/workflows/android.yml`）会在每次推送至 `onvo-android` 或 `main`（涉及 `android/**` 变更）时自动运行单元测试、Android Lint、`amap` 变体编译检查，并构建 **`android-foss-debug-apk`** 与 **`android-foss-release-apk`**（若配置了仓库签名 Secrets 则自动使用持久正式签名，未配置时回落为 Debug 签名以便本地/个人验证）。
 - 从仓库的 **Actions → Android → Artifacts** 下载解压后即可直接在安卓手机上安装（同签名构建支持保留配置直接覆盖升级）。
 
 ### 本地命令行构建（需 JDK 17 与 Gradle 8.11.1+）

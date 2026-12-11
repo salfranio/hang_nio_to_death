@@ -1,148 +1,80 @@
-# 可能已经引起蔚来官方关注的 NIOPowerSwapAssist
+# NIOPowerSwapAssist · 乐道 ONVO & 安卓生态发行版
 
-一个**社区版**的蔚来全生态客户端 + 多租户 Rust 后端项目，覆盖 **iOS App / 灵动岛与实时活动 / 桌面与锁屏小组件 / 控制中心与 Siri 捷径 / Apple Watch 独立端 / Apple TV 客厅展厅 / MCP Agent 服务**。
+> 基于社区开源项目 [geek981108/hang_nio_to_death](https://github.com/geek981108/hang_nio_to_death) 二次适配与扩展维护。致谢原作者在多租户 Rust 后端、加解密协议研究及 Apple 全生态客户端上的开创性工作。
 
----
-
-## 为什么要做这个项目
-
-首先，`蔚来 App` 的审美和交互逻辑烂透了！*It Sucks!* 有以下罪状：
-
-1. 打开 App 那个 logo 非得转一圈，开个 App 要 5s 以上 (**哟, 蔚来是看到了吗, 给修了, Amazing! 但我不是嫌你转, 是冷启动慢; 如果你真的在看, 请看看 爱车 -- 设置 -- 旅程设置 -- 顶部隐私权限政策, 这里点击进入后, 左滑返回会直接回到爱车设置, 路由有问题**)
-2. iOS 版本 App 有些页面能右滑返回，而有些不能
-3. 我真的用不到首页的社群社区这些功能
-4. 这套 VI 已经用了 5 年了，远跟不上时代了
-5. Bug 一堆，很多描述不清楚，提给官方，不改
-6. 操作逻辑奇怪，loading 有时候不能成功 disable，导致整个 App 卡死，只能杀掉重新进
-7. 2026年了, 还不支持灵动岛和实时活动, 看充电进度, 换电进度要进入App点击一万次才能看到
-8. 车辆设定的空调温度同步到App上行不行? 
+本分支（`onvo-android`）聚焦 **乐道 ONVO（兼顾蔚来 NIO）** 与 **原生 Android 生态**，提供同一套前端 App 配合「手机本地回环后端」或「云端 Rust 后端」使用的双形态架构：既能让轻度体验用户只装手机 APK 免电脑直接跑通日常车况、换电站与远控，也能让有服务器/NAS 条件的用户自托管 Rust + PostgreSQL 完成 24 小时数据持久化与自动化任务。
 
 ---
 
-## iOS 端界面一览
+## 两种后端运行方式怎么选
 
-<table>
-  <tr>
-    <td width="33%" align="center">
-      <img src="docs/1.jpg" width="100%" alt="车辆总览与车控">
-    </td>
-    <td width="33%" align="center">
-      <img src="docs/2.jpg" width="100%" alt="换电站实时电池监控">
-    </td>
-    <td width="33%" align="center">
-      <img src="docs/3.jpg" width="100%" alt="换电记录与费用分析">
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="docs/4.jpg" width="100%" alt="行程列表与能耗">
-    </td>
-    <td align="center">
-      <img src="docs/5.jpg" width="100%" alt="行程轨迹地图">
-    </td>
-    <td align="center">
-      <img src="docs/6.jpg" width="100%" alt="充电曲线与桌面小组件">
-    </td>
-  </tr>
-</table>
+| 维度 | 方案一：安卓本地后端（免电脑 / 零服务器） | 方案二：云端 Rust 后端（24h 常驻 / 完整数据） |
+| :--- | :--- | :--- |
+| **部署方式** | 手机安装「换电本地后端」APK，与「换电助手」同机直连 `http://127.0.0.1:8080` | 自备云服务器 / NAS / Docker，运行 Rust 后端 + PostgreSQL |
+| **适用人群** | 想快速体验、不愿维护服务器与数据库的轻度用户 | 需要 24 小时后台采样、多车隔离或接入 AI Agent 的进阶用户 |
+| **实时车况与 SSE 推送** | 支持（服务在前台运行期间直连上游） | 支持（24h 持续采样并持久化状态快照） |
+| **11 项 mTLS 远程车控** | 支持（本机 Keystore 加密存储证书、私钥与 PIN） | 支持（容器/宿主机挂载 `0600` 证书、私钥与 PIN） |
+| **换电站库存与到站粗估** | 支持周边站点、站名搜索、实时库存、分时电价与直线能耗粗估 | 完整站点目录持久化、启动补全坐标与前后差分 |
+| **行程列表与 GPS 轨迹** | 支持透传查询并本地文件缓存 | 独立后台全量分页回填、批量补全官方轨迹与每日 100 km 能耗缓存 |
+| **充电曲线 / 30 天统计 / 换电记录** | 轻量空结构兜底（不积累长期历史数据库） | 完整功率积分曲线、30 天换/充电费用统计与换电前后电池差分确认 |
+| **自动化与扩展能力** | 内置短信登录、配置导入、连通性自检与实时请求日志 | 每日随机自动签到、多租户隔离（`/t/<slug>`）、MCP Server + OAuth、一键换电下单、路线发车机 |
+| **详细文档** | [android-local-backend/README.md](android-local-backend/README.md) | [backend/README.md](backend/README.md) · [backend/docs/mcp.md](backend/docs/mcp.md) |
 
 ---
 
-## 核心功能矩阵
+## 仓库模块概览
 
-### iPhone 端与系统级集成
-- **车辆状态与远程控制**
-  - 实时车况（SSE 推送 + 轮询兜底）、表显 / 实估续航切换、舱内外温度与门锁状态
-  - 特殊状态提醒（维修中、FOTA 系统升级、换电中、防盗追踪 SVT），点击状态标签弹窗查看详情
-  - 常用远控：锁车、解锁、解锁启动、守卫模式、空调温控、寻车等（全部单次确认执行，不自动重试）
-- **路径规划与一键发车机**
-  - 支持途经点排序、加电补能规划开关与常用路线收藏，一键发送到车机导航
-- **行程数据与 GPS 轨迹**
-  - 行程起终点、里程、均速、耗电与百公里能耗
-  - 通过后端持续采样车辆位置，在地图上还原高准确度行驶轨迹
-- **换电记录与周期补能统计**
-  - 精确到换上 / 换下电池包信息、电费/服务费拆分、优惠券抵扣与实付金额
-  - 30 天换电/充电电量占比与费用总览
-- **换电站实时监控**
-  - 站内每个仓位的电池电量、型号（70/75/100/102 kWh）、充电剩余时间与生产日期序列号
-  - 全天分时计费标准与附近换电站快速切换
-- **充电数据**
-  - 可回看的实时功率、电压、电流曲线，通过功率积分准确估算充入电量
-- **系统原生拓展**
-  - 桌面小组件、锁屏组件、iOS 控制中心车控开关与 Siri 语音捷径（查站内电池/远程车控）
-
-### 实时活动与灵动岛
-
-支持 iOS Live Activities 与 Dynamic Island，不用打开 App 也能实时盯住充电进度和换电排队状态：
-
-- **充电实时活动**：SOC、续航里程、充电功率、累计充电量及目标 SOC
-- **换电排队实时活动**：换电站名称、排队位置、换电号及预计等待时间
-- **灵动岛**：充电和换电分别以紧凑视图显示关键状态
-
-> 下图为根据实际界面截图绘制的组合展示示意图。
-
-![充电与换电排队实时活动 / 灵动岛展示](docs/live-activities-showcase.svg)
+- **原生 Android 客户端**：[android/README.md](android/README.md)
+  - 单个 APK 内支持一键无重启切换 **经典质感（Classic）** 与 **Material You** 双视觉风格；
+  - `foss` 零 Key 构建默认内置 **MapLibre Android + 高德中文路网栅格瓦片（GCJ-02 对齐）**，同时保留商业高德 SDK 的 `amap` 变体；
+  - 车辆实时遥测与 11 项防误触远程车控（锁车、解锁、解锁启动、守卫模式与后视镜联动、空调调温/内外循环、寻车等）；
+  - 兼容蔚来 `70/75/100/102/150 kWh` 与乐道 `60/85 kWh` 电池包；
+  - 原生系统扩展：**Glance 1×2 / 2×2 / 4×2 响应式桌面微件**、快捷设置磁贴（Quick Settings Tiles）与 Android 16（API 36）实时进度通知。
+- **独立安卓本地后端**：[android-local-backend/README.md](android-local-backend/README.md)
+  - 基于 Kotlin + Ktor CIO 打造的手机端本地回环网关（`LocalBackendService` 前台服务），仅监听 `127.0.0.1`，不对外网或局域网暴露；
+  - Android Keystore 加密存放 API Key、车控 Key、Bearer Token、`Signing Salt`、PIN 及 mTLS PEM 证书，支持短信验证码登录自动刷新 Token、JSON/PEM 导入与实时日志排障。
+- **云端多品牌 Rust 后端**：[backend/README.md](backend/README.md) · [backend/docs/mcp.md](backend/docs/mcp.md)
+  - 基于 Actix Web + PostgreSQL + Diesel；
+  - 支持 `NIO_BRAND=nio` 与 `NIO_BRAND=onvo`（乐道 / Alps），已适配乐道 SHA-256 全链路签名、Poseidon `switch/cars`、`app-alps` 响应 AES 解密、`60/85 kWh` 电池包识别以及 `icar.onvo.cn:4430` mTLS 远程车控与证书签发工具链。
 
 ---
 
-## Apple Watch 独立伴侣端
+## 快速开始
 
-支持从 iPhone 同步配置后**独立联网直连后端**，同时提供表盘复杂功能：
+### 方式一：纯手机免电脑体验（推荐新人）
 
-- **腕上车况总览**：电量环、预计续航、舱内温度、锁车状态，以及维修 / 升级 / 换电等特殊状态醒目提示
-- **抬腕远程车控**：空调温度步进 + 锁车 / 解锁启动 / 空调 / 寻车，支持**轻点确认、长按图标直发**
-- **腕上换电站**：实时查看附近/常用站点的可用电池数、当前电价与排队状态，支持一键发起换电
+1. 从本分支的 **GitHub Releases** 或 **Actions Artifacts** 下载并安装两个 APK：
+   - 客户端：**换电助手**（`android-foss-release-apk`）
+   - 本地网关：**换电本地后端**（`android-local-backend-release-apk`）
+2. 打开「换电本地后端」，选择品牌（默认 `onvo` 乐道），填入账号/设备/App 参数（或通过内建短信登录），生成并保存 API Key 后启动服务。
+3. 打开「换电助手 → 设置」，填写后端地址 `http://127.0.0.1:8080` 及对应 API Key（如需车控再填独立车控 Key）即可开始使用。
+4. 完整参数说明与接口支持清单见 [android-local-backend/README.md](android-local-backend/README.md)。
 
-![Apple Watch 独立伴侣端展示](docs/apple-watch-showcase.jpg)
+### 方式二：自建云服务器 / Docker 常驻
 
----
+1. 准备运行环境：
 
-## Apple TV 客厅展厅端（`NIOPowerSwapAssistTV`）
+```bash
+cd backend
+cp .env.example .env
+# 在 .env 中填写 DATABASE_URL、API_KEY，以及 NIO_BRAND=onvo（或 nio）对应账号与站点配置
+docker compose up -d --build
+```
 
-面向 tvOS 18 打造的原生 10-Foot 客厅大屏伴侣应用，与 iOS 共享底层网络、SSE 实时事件流与数据模型：
-
-- **2×2 客厅展厅总览**：官方车型渲染展台 + 聚合遥测面板 + 底部出门前快捷车控（空调温控、开/关空调、守卫、锁车、寻车；**严格排除解锁启动**）与常用路线一键发车机
-- **展厅屏保模式（Ambient Mode）**：纯净暗黑影院底布 + 状态呼吸氛围光 + 超大极细时钟 + 底部遥测坞，内置防休眠与 **OLED 防烧屏像素微移**
-- **换电站实时监控墙**：4 列电池仓位矩阵、充电进度倒计时、可换电池统计及遥控器横向浏览全天分时电价
-- **30 天补能与充电功率曲线**：大屏 Charts 实时/历史充电曲线与近期充电记录切换
-- **行程与 GPS 轨迹**：左右分屏行程列表 + MapKit 轨迹路线与里程/均速/能耗 HUD
-- **iPhone 局域网零输入配对**：通过 Bonjour（`_niopowerswap-tv._tcp`）自动发现或系统相机扫描电视二维码 + 6 位动态配对码（5 分钟有效、恒定时间校验），免遥控器输入地址与密钥（车控 Key 默认关闭，需显式开启）
-
-![Apple TV 客厅展厅展示](docs/apple-tv-showcase.jpg)
-
----
-
-## 后端提供了什么能力
-
-几乎所有的核心采集、缓存与分析逻辑都在 Rust 后端完成，除服务多端 App 外还提供：
-
-1. **MCP Server（默认支持 OpenAI 授权）**：暴露完整工具集交给 Agent，可以做到：
-   - 主动提醒该换电了、附近哪里有可用电池、电池生产日期是什么时候、距离多远、换电预计费用是多少、去哪个站最合适
-   - 自动复盘并总结行车风格与能耗表现
-   - *TODO*：训练一个轻量的 `14 - 64 - 32 - 1` 神经网络，引入行程信息 + 天气 + 轮胎滚阻 + 个人驾车习惯 + 海拔变化来预测整体行程能耗，比官方 App 仅靠平均能耗估算准得多（*Much Better!!!*）
-2. **自动签到**：支持每日随机时间自动完成签到
-3. **多租户架构**：单个后端实例可同时隔离并服务多辆车，支持 SSE 实时事件推送
-
-<table>
-  <tr>
-    <td width="33%" align="center">
-      <img src="docs/7.jpg" width="100%" alt="MCP Agent 换电建议">
-    </td>
-    <td width="33%" align="center">
-      <img src="docs/8.jpg" width="100%" alt="行程与补能分析">
-    </td>
-    <td width="33%" align="center">
-      <img src="docs/9.jpg" width="100%" alt="多维度数据统计">
-    </td>
-  </tr>
-</table>
+2. 若需对外暴露给手机公网访问，请在 Rust 后端前方部署 HTTPS 反向代理并保留 `API_KEY`（及独立的 `NIO_CONTROL_API_KEY`）；开启远程车控时按 [backend/README.md](backend/README.md) 挂载只读 mTLS 证书、私钥、服务端 CA 与 `0600` PIN 文件。
+3. 在安卓客户端填入云端 HTTPS 地址与密钥即可共享全天候历史采集数据。
 
 ---
 
-## 路线图与待完善项
+## 分支与上游关系说明
 
-- [x] iOS App + 桌面/锁屏小组件 + 灵动岛实时活动 + 控制中心 & Siri 捷径
-- [x] Apple Watch 独立端 + 表盘复杂功能
-- [x] Apple TV 客厅展厅版（含展厅屏保与 iPhone 局域网一键配对，为后续 HomeView 铺路）
-- [ ] App 蓝牙数字钥匙与近场车控协议
-- [ ] Android 客户端版本
+- **`onvo-android`（当前分支）**：本 Fork 针对 **乐道 ONVO 与 Android 双端** 的长期迭代与发版分支。
+- **`main` 分支**：始终与上游 [geek981108/hang_nio_to_death](https://github.com/geek981108/hang_nio_to_death) 保持一致的干净镜像，用于同步上游 Rust 后端演进及整理独立上游 PR。
+- **关于仓库内的 Apple 工程目录（`NIOPowerSwapAssist*`）**：为方便后续低冲突吸收上游作者的 `backend/` 更新，本分支保留原仓库的 iOS / watchOS / tvOS 目录原封不动，**不对其构建、修改或验收**。
+
+---
+
+## 隐私与安全约束
+
+- 仓库源码与测试数据不包含任何个人手机号、Bearer Token、`NIO_SIGNING_SALT`、`API_KEY`、`NIO_CONTROL_API_KEY`、车控 PIN、真实 VIN、车牌或 mTLS 客户端证书私钥。
+- 所有私有凭据仅由使用者在本地客户端 Keystore 或服务端私有环境（`.env` / 私有挂载卷 / 多租户加密库）中独立配置。

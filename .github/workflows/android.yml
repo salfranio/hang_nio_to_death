@@ -2,12 +2,12 @@ name: Android
 
 on:
   push:
-    branches: ["main", "feat/android-client"]
+    branches: ["onvo-android", "main"]
     paths:
       - "android/**"
       - ".github/workflows/android.yml"
   pull_request:
-    branches: ["main"]
+    branches: ["onvo-android", "main"]
     paths:
       - "android/**"
       - ".github/workflows/android.yml"

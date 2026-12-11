@@ -56,7 +56,7 @@ HTTP 状态、超时和响应解析等**可能已被上游处理**的失败不�
 可关闭自动任务（手动接口仍可用）。服务离线跨过整天时不会补签。已有的 `POST /api/v1/check-in`
 保留给手动调用，与自动任务共用当天去重记录，重复调用返回 409；成功时返回签到状态、积分及连续天数。
 签到成功后若结果无法写入数据库，接口返回 500 `check_in_result_not_recorded`，不会报告为成功。
-两个接口均要求普通 `API_KEY`，也作为 MCP 工具暴露；App 不调用签到接口。
+两个接口均要求普通 `API_KEY`，也作为 MCP 工具暴露；Android 客户端支持手动触发签到，iOS 端不调用签到接口。
 
 ## 启动
 
@@ -136,8 +136,8 @@ HTTPS 反向代理，保留 `API_KEY`，不要直接暴露 Rust 端口。
 | `NIO_ACCOUNT_ID` | 空 | 可选账户标识；仅在上游行程详情接口要求时补充 |
 | `NIO_VEHICLE_ID` | 空 | 车辆标识，与 Token 一起配置 |
 | `NIO_DEVICE_ID` | 空 | 32 位十六进制 App 设备标识；可单独配置供短信登录使用 |
-| `NIO_APP_ID` | `10002` | NIO App ID |
-| `NIO_APP_VERSION` | `6.9.0` | 上游请求使用的 App 版本 |
+| `NIO_APP_ID` | `10002`（`nio`） | 上游 App ID；`NIO_BRAND=onvo` 时须显式配置 |
+| `NIO_APP_VERSION` | `6.9.0`（`nio`）/ `2.10.0`（`onvo`） | 上游请求使用的 App 版本 |
 | `NIO_REGION` | `cn` | 区域 |
 | `NIO_LANGUAGE` | `zh-CN` | 上游请求语言 |
 | `NIO_VEHICLE_VIN` | 空 | 可选 VIN；订单带 `vinCode` 时用于二次过滤 |
@@ -158,6 +158,26 @@ HTTPS 反向代理，保留 `API_KEY`，不要直接暴露 Rust 端口。
 | `STATION_TEMPLATE_HEADERS_JSON` | `{}` | 目标站请求头；未填 Authorization 时沿用 `NIO_BEARER_TOKEN` |
 
 换电下单的 `model_type_year` 读取 `NIO_SWAP_MODEL_TYPE_YEAR`，未配置时发送 `G1.2`。
+
+### 多品牌与乐道（ONVO）适配配置
+
+`backend/src/brand.rs` 与 `.env.example` 支持通过 `NIO_BRAND` 切换上游品牌预设（默认 `nio`，设为 `onvo` 或别名 `alps` 时启用乐道默认值），同时保留环境变量与 PostgreSQL 多租户加密配置覆盖能力：
+
+| 变量 | `onvo` 模式默认值 | 说明 |
+| --- | --- | --- |
+| `NIO_BRAND` | `nio`（切换请设为 `onvo`） | 品牌预设，`onvo` 兼容别名 `alps` |
+| `NIO_SIGNING_SALT` | 无（`onvo` **必填**） | 请求签名盐值；为避免凭据入库，`onvo` 下未提供时会在启动配置校验阶段 fail-fast 报错 |
+| `NIO_SIGN_HASH_TYPE` / `NIO_LOGIN_HASH_TYPE` | `sha256`（`nio` 为 `md5`） | 全链路签名与登录哈希模式；`sha256` 自动附加 `hash_type=sha256` |
+| `NIO_APP_ORIGIN` | `https://app-alps.nio.com` | 短信登录、换电站搜索/详情与卡券域名 |
+| `NIO_STATUS_ORIGIN` / `NIO_SWITCH_CARS_ORIGIN` | `https://icar.onvo.cn` | 实时车况与车辆列表域名；`onvo` 车辆列表默认走 `/api/1/poseidon/switch/cars` |
+| `NIO_CONTROL_ORIGIN` | `https://icar.onvo.cn:4430` | mTLS 远程车控与证书签发网关 |
+| `NIO_CONTROL_LEAF_SHA256` | 已内置 `icar.onvo.cn:4430` 固定指纹 | 服务端叶证书 SHA-256 固定校验值，可按需覆盖 |
+| `NIO_PIN_ENCRYPTION_ORIGIN` / `NIO_PIN_ENCRYPTION_PATH` | `NIO_CONTROL_ORIGIN` + `/api/1/sec/poseidon/account/get_encryption` | 获取 PIN 加密公钥的源地址与路径；`onvo` 下走 mTLS 车控通道 |
+| `NIO_RESPONSE_AES_KEY` / `NIO_RESPONSE_AES_IV` | 已内置 `app-alps.nio.com` 响应解密常量 | 站点/订单 `encrypt_type=1` 响应解密密钥与 IV，成对提供可覆盖 |
+
+关于乐道车控的几个协议差异说明：
+- **车辆兼容性检查**：乐道 Poseidon `switch/cars` 扁平车辆数组通常不含 `e2e_type`，而是使用 `dk_cert_mode="ecc"`；后端会严格按当前 `NIO_VEHICLE_ID` 匹配车辆，若 `e2e_type` 存在仍要求为 `0`。
+- **服务端证书链**：`icar.onvo.cn:4430` 仅下发叶子证书，不下发中间证书；`NIO_CONTROL_CA_PATH` 指向的 PEM 文件必须包含签发 CA（建议直接使用上游 `/api/1/mobile/trustchain` 返回的两级链）。
 
 
 `STATION_URL` 与 `STATION_HEADERS_JSON` 必须同时配置。服务会为已验证的
@@ -411,7 +431,7 @@ App 在前台只维持一条 SSE 连接，切到后台或主动退出时取消�
 - `GET /api/v1/orders/active`：返回上游当前仍列为进行中的换电订单，以及换电号、前方车辆数、预计等待时间和数据更新时间；订单从进行中列表消失后自动移除；
 - `GET /api/v1/vehicle/status`：实时车辆状态，并把有效位置写入采样历史；电池和充电信息由 `field=soc` 返回在 `soc_status`；
 - `GET /api/v1/vehicle/widget-info`：Widget 综合信息。当前版本的电池电量、续航、充电功率/电压/电流和充电上限位于 `data.status.soc_status`，不是独立的 `battery_status`；
-- `GET /api/v1/vehicle/profile`：车辆身份与图片地址。启动后后台会调用一次上游 `GET /app/api/icar/v2/switch/cars`（带 `device_id`、`app_id`、`app_ver`、`region`、`lang` 和签名），按 `NIO_VEHICLE_ID` 选中对应车辆（单车账号无匹配 ID 时直接取唯一一辆，多车账号必须精确匹配），把显示名、车型、颜色、`image` 地址写入当前租户 schema 的 `vehicle_profile` 表，并**下载图片字节一起入库**。图片按上游 URL 缓存：**URL 不变就一直复用已存字节，不再重复下载**；只有 URL 变化或本地缺字节时才重新下载。不按天轮询，变更在下一次启动（或按需补拉）时生效。启动失败按 5 分钟重试。接口返回 `image_available` 表示字节是否已缓存，读取时若还没有记录会同步补拉一次，仍失败返回 `404 vehicle_profile_not_found`。
+- `GET /api/v1/vehicle/profile`：车辆身份与图片地址。启动后后台会调用一次上游 `switch/cars` 接口（`NIO_BRAND=nio` 默认 `GET /app/api/icar/v2/switch/cars`，`NIO_BRAND=onvo` 默认 `GET https://icar.onvo.cn/api/1/poseidon/switch/cars`，带 `device_id`、`app_id`、`app_ver`、`region`、`lang` 和品牌签名），按 `NIO_VEHICLE_ID` 选中对应车辆（单车账号无匹配 ID 时直接取唯一一辆，多车账号必须精确匹配），把显示名、车型、颜色、`image` 地址写入当前租户 schema 的 `vehicle_profile` 表，并**下载图片字节一起入库**。图片按上游 URL 缓存：**URL 不变就一直复用已存字节，不再重复下载**；只有 URL 变化或本地缺字节时才重新下载。不按天轮询，变更在下一次启动（或按需补拉）时生效。启动失败按 5 分钟重试。接口返回 `image_available` 表示字节是否已缓存，读取时若还没有记录会同步补拉一次，仍失败返回 `404 vehicle_profile_not_found`。
 - `GET /api/v1/vehicle/image`：返回数据库中缓存的车辆图片字节，`Content-Type` 取自上游响应（PNG/JPEG，单张上限 4 MiB），响应带 `Cache-Control: public, max-age=86400` 与 `ETag`（图片 sha256），`If-None-Match` 命中返回 `304`——客户端可以一直用到 URL 变化为止。图片未缓存时返回 `404 vehicle_image_not_found`。这样客户端只依赖后端，不必访问 NIO CDN。
   多租户下每个租户独立拉取、独立存表（`public` / `tenant_<slug>`），图片和画像互不影响；图片刷新失败时保留上一次缓存，不会把已有图片清空。
 - `GET /api/v1/vehicle/history?limit=2000`：后端轮询形成的位置采样，仅用于当前位置回退和采样轨迹；
@@ -443,7 +463,7 @@ cargo run --locked -- backfill-tracks --concurrency 20  # 上游限流时降低�
 - `GET /api/v1/stations?limit=100&offset=0&q=滨海`：按站点 ID、名称、地址或运营方搜索，结果按最近一次换电时间倒序返回；`q` 可省略；
 - `GET /api/v1/stations/search?name=红星美凯龙滨海`：先查本地目录，本地无结果时才远端搜索，并把换电站名称、ID、地址和经纬度写回本地；
 - `GET /api/v1/stations/{station_id}`：按站点 ID 查询单个映射，未收录时返回 `404 station_not_found`。
-- `GET /api/v1/stations/{station_id}/live`：使用后端站点请求模板实时返回当前费率和 75 kWh 可用电池数量；可用口径与 App 一致，为未占用且 SOC 不低于 92%。新版上游不再返回电池 ID，容量优先按 `battery_cap_series` 判断：`0=70 kWh`、`3=75 kWh`、`2=400V 100 kWh`、`8=102 kWh`；描述明确写着 102 kWh 时以描述为准。生产日期仅在旧版响应仍带电池 ID 时可解析。
+- `GET /api/v1/stations/{station_id}/live`：使用后端站点请求模板实时返回当前费率和目标规格可用电池数量；可用口径与 App 一致，为未占用且 SOC 不低于 92%。新版上游不再返回电池 ID，容量优先按 `battery_cap_series`（`0=70 kWh`、`3=75 kWh`、`2=400V 100 kWh`、`8=102 kWh`）及 `battery_cap_level`（`5=60 kWh`、`6=85 kWh`、`8=102 kWh`，覆盖乐道标准/长续航电池包）判断；描述明确写着具体容量时以描述为准。生产日期仅在旧版响应仍带电池 ID 时可解析。
 
 `history` 与 `trips` 的语义严格分离：GPS 采样点不会被拼装成历史行程，采样点之间的距离也不会冒充官方行程里程。
 

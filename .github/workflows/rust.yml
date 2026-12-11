@@ -1,9 +1,15 @@
 name: Rust
 on:
   push:
-    branches: ["main"]
+    branches: ["onvo-android", "main"]
+    paths:
+      - "backend/**"
+      - ".github/workflows/rust.yml"
   pull_request:
-    branches: ["main"]
+    branches: ["onvo-android", "main"]
+    paths:
+      - "backend/**"
+      - ".github/workflows/rust.yml"
   workflow_dispatch:
 env:
   CARGO_TERM_COLOR: always
@@ -22,7 +28,7 @@ jobs:
           workspaces: |
             backend -> target
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/onvo-android' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy

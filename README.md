@@ -103,7 +103,7 @@
 
 ### 方式一：纯手机免电脑体验（推荐新人）
 
-1. 登录 GitHub 后，从本仓库 **Actions → `Android` / `Android Local Backend` → Artifacts** 下载并安装两个 APK（待打版本 Tag 后也会同步挂入 **GitHub Releases** 免登录直接下载）：
+1. 登录 GitHub 后，从本仓库 **Actions → `Android` / `Android Local Backend` → Artifacts** 下载并安装两个 APK，或是通过 **GitHub Releases** 免登录直接下载：
    - 客户端：**换电助手**（`android-foss-release-apk`）
    - 本地网关：**换电本地后端**（`android-local-backend-release-apk`）
 2. 打开「换电本地后端」，选择品牌（默认 `onvo` 乐道），填入账号/设备/App 参数（或通过内建短信登录），生成并保存 API Key 后启动服务。

@@ -5,16 +5,19 @@ import com.shuto.happyvalley.niolocalbackend.config.SignHashType
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import org.bouncycastle.asn1.edec.EdECObjectIdentifiers
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.asn1.x9.X9ObjectIdentifiers
 import org.bouncycastle.cert.X509CertificateHolder
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.digests.SHA3Digest
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.openssl.PEMKeyPair
 import org.bouncycastle.openssl.PEMParser
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter
+import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.math.BigInteger
 import java.net.Socket
@@ -25,8 +28,10 @@ import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Security
 import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -494,12 +499,14 @@ object NioCrypto {
                     val obj = parser.readObject() ?: break
                     when (obj) {
                         is SubjectPublicKeyInfo -> {
-                            val pub = JcaPEMKeyConverter().setProvider(bcProvider).getPublicKey(obj)
+                            val pub = KeyFactory.getInstance("RSA")
+                                .generatePublic(X509EncodedKeySpec(obj.encoded))
                             return pub as? RSAPublicKey
                                 ?: throw IllegalArgumentException("Public key is not RSA")
                         }
-                        is org.bouncycastle.openssl.PEMKeyPair -> {
-                            val pub = JcaPEMKeyConverter().setProvider(bcProvider).getKeyPair(obj).public
+                        is PEMKeyPair -> {
+                            val pub = KeyFactory.getInstance("RSA")
+                                .generatePublic(X509EncodedKeySpec(obj.publicKeyInfo.encoded))
                             return pub as? RSAPublicKey
                                 ?: throw IllegalArgumentException("Public key is not RSA")
                         }
@@ -523,14 +530,14 @@ object NioCrypto {
 
     object PinnedIcarTls {
         fun parseCertificates(pemText: String): List<X509Certificate> {
-            ensureBouncyCastleProvider()
-            val converter = JcaX509CertificateConverter().setProvider(bcProvider)
+            val certFactory = CertificateFactory.getInstance("X.509")
             val certs = mutableListOf<X509Certificate>()
             PEMParser(StringReader(pemText.trim())).use { parser ->
                 while (true) {
                     val obj = parser.readObject() ?: break
                     if (obj is X509CertificateHolder) {
-                        certs.add(converter.getCertificate(obj))
+                        val cert = certFactory.generateCertificate(ByteArrayInputStream(obj.encoded))
+                        certs.add(cert as X509Certificate)
                     }
                 }
             }
@@ -539,15 +546,31 @@ object NioCrypto {
         }
 
         fun parsePrivateKey(pemText: String): PrivateKey {
-            ensureBouncyCastleProvider()
-            val converter = JcaPEMKeyConverter().setProvider(bcProvider)
             PEMParser(StringReader(pemText.trim())).use { parser ->
                 while (true) {
                     val obj = parser.readObject() ?: break
-                    when (obj) {
-                        is PEMKeyPair -> return converter.getKeyPair(obj).private
-                        is PrivateKeyInfo -> return converter.getPrivateKey(obj)
+                    val keyInfo = when (obj) {
+                        is PrivateKeyInfo -> obj
+                        is PEMKeyPair -> obj.privateKeyInfo
+                        else -> null
+                    } ?: continue
+
+                    val standardAlgorithm = when (keyInfo.privateKeyAlgorithm.algorithm) {
+                        X9ObjectIdentifiers.id_ecPublicKey -> "EC"
+                        PKCSObjectIdentifiers.rsaEncryption -> "RSA"
+                        EdECObjectIdentifiers.id_Ed25519 -> "Ed25519"
+                        else -> null
                     }
+                    if (standardAlgorithm != null) {
+                        val jcaKey = runCatching {
+                            KeyFactory.getInstance(standardAlgorithm)
+                                .generatePrivate(PKCS8EncodedKeySpec(keyInfo.encoded))
+                        }.getOrNull()
+                        if (jcaKey != null) {
+                            return jcaKey
+                        }
+                    }
+                    return JcaPEMKeyConverter().getPrivateKey(keyInfo)
                 }
             }
             throw IllegalArgumentException("PEM does not contain a supported private key")

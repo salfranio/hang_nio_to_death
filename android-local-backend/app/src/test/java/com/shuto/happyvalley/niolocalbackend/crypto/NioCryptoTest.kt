@@ -402,6 +402,82 @@ class NioCryptoTest {
         }
     }
 
+    @Test
+    fun pinnedIcarTlsParsesEcKeyAndCertWithMatchingStandardEcAlgorithm() {
+        NioCrypto.ensureBouncyCastleProvider()
+        val bc = BouncyCastleProvider()
+        val now = Instant.now()
+        val notBefore = Date.from(now.minusSeconds(3600))
+        val notAfter = Date.from(now.plusSeconds(86400))
+
+        val ecGen = KeyPairGenerator.getInstance("EC", bc)
+        ecGen.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        val caKp = ecGen.generateKeyPair()
+        val clientKp = ecGen.generateKeyPair()
+
+        val caSubject = X500Name("CN=Test Root CA")
+        val caBuilder = JcaX509v3CertificateBuilder(
+            caSubject,
+            BigInteger.valueOf(10),
+            notBefore,
+            notAfter,
+            caSubject,
+            caKp.public
+        )
+        caBuilder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+        val caCert = JcaX509CertificateConverter().setProvider(bc)
+            .getCertificate(caBuilder.build(JcaContentSignerBuilder("SHA256withECDSA").setProvider(bc).build(caKp.private)))
+
+        val clientBuilder = JcaX509v3CertificateBuilder(
+            caSubject,
+            BigInteger.valueOf(11),
+            notBefore,
+            notAfter,
+            X500Name("CN=Mobile"),
+            clientKp.public
+        )
+        val clientCert = JcaX509CertificateConverter().setProvider(bc)
+            .getCertificate(clientBuilder.build(JcaContentSignerBuilder("SHA256withECDSA").setProvider(bc).build(caKp.private)))
+
+        val fullchainPem = toPem(clientCert) + toPem(caCert)
+        val pkcs8KeyPem = toPem(clientKp.private)
+        val pkInfo = org.bouncycastle.asn1.pkcs.PrivateKeyInfo.getInstance(clientKp.private.encoded)
+        val sec1Bytes = pkInfo.parsePrivateKey().toASN1Primitive().encoded
+        val sec1Writer = StringWriter()
+        JcaPEMWriter(sec1Writer).use {
+            it.writeObject(org.bouncycastle.util.io.pem.PemObject("EC PRIVATE KEY", sec1Bytes))
+        }
+        val sec1KeyPem = sec1Writer.toString()
+        assertTrue(sec1KeyPem.contains("BEGIN EC PRIVATE KEY"))
+
+        val parsedCerts = NioCrypto.PinnedIcarTls.parseCertificates(fullchainPem)
+        assertEquals(2, parsedCerts.size)
+        assertEquals("EC", parsedCerts[0].publicKey.algorithm)
+
+        for (keyPem in listOf(pkcs8KeyPem, sec1KeyPem)) {
+            val parsedKey = NioCrypto.PinnedIcarTls.parsePrivateKey(keyPem)
+            // Must use standard JCA "EC" rather than BouncyCastle's "ECDSA" so Android KeyStore.setKeyEntry matches cert[0].publicKey.algorithm.
+            assertEquals("EC", parsedKey.algorithm)
+            assertEquals(parsedCerts[0].publicKey.algorithm, parsedKey.algorithm)
+
+            val ks = KeyStore.getInstance("PKCS12").apply {
+                load(null, charArrayOf())
+                setKeyEntry("client", parsedKey, charArrayOf(), parsedCerts.toTypedArray())
+            }
+            assertTrue(ks.containsAlias("client"))
+        }
+
+        val client = NioCrypto.PinnedIcarTls.buildClient(
+            clientCertPem = fullchainPem,
+            clientKeyPem = pkcs8KeyPem,
+            serverCaPem = toPem(caCert),
+            expectedHost = "icar.onvo.cn",
+            expectedLeafSha256 = "a".repeat(64),
+            userAgent = "Onvo/2.10.0"
+        )
+        assertNotEquals(null, client.sslSocketFactory)
+    }
+
     private fun toPem(obj: Any): String {
         val sw = StringWriter()
         JcaPEMWriter(sw).use { writer ->

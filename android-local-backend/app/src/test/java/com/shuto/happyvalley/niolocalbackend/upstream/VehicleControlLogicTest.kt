@@ -284,6 +284,28 @@ class VehicleControlLogicTest {
             502,
             VehicleControlClient.classifyUpstreamError(LocalBackendJson.parseToJsonElement("""{"result_code":"sign_failed"}"""))?.httpStatus
         )
+        val kicked = VehicleControlClient.classifyUpstreamError(
+            LocalBackendJson.parseToJsonElement(
+                """{"result_code":"auth_failed","display_msg":"当前账号登录信息已失效","debug_msg":"need refresh 999888","err_data":{"sub_code":"login_kicked"}}"""
+            )
+        )
+        assertNotNull(kicked)
+        assertEquals(401, kicked!!.httpStatus)
+        assertEquals("upstream_auth_failed", kicked.errorCode)
+        assertTrue(kicked.message.contains("顶号"))
+        assertTrue(kicked.message.contains("短信登录"))
+        assertFalse(kicked.message.contains("999888"))
+
+        val genericAuth = upstreamAuthFailureException(
+            LocalBackendJson.parseToJsonElement(
+                """{"result_code":"token_expired","display_msg":"登录已过期"}"""
+            )
+        )
+        assertNotNull(genericAuth)
+        assertEquals(401, genericAuth!!.httpStatus)
+        assertEquals("upstream_auth_failed", genericAuth.errorCode)
+        assertTrue(genericAuth.message.contains("登录已过期"))
+        assertTrue(genericAuth.message.contains("短信登录"))
     }
 
     @Test

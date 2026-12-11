@@ -320,6 +320,62 @@ class LocalHttpServerTest {
     }
 
     @Test
+    fun upstreamAuthFailedReturns401WithReloginPromptAndSkipsEmptySnapshot() = testApplication {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.startsWith("/api/2/rvs/vehicle/veh-1/status") -> MockResponse().setBody(
+                        """{
+                            "result_code": "auth_failed",
+                            "server_time": 1796981267,
+                            "display_msg": "当前账号登录信息已失效，请重新验证登录",
+                            "debug_msg": "need refresh 987654321",
+                            "err_data": {"sub_code": "login_kicked"},
+                            "data": {}
+                        }"""
+                    )
+                    p.startsWith("/alps/app/bff/map/resources/v1/swap/PS-NIO-test") -> MockResponse().setBody(
+                        """{
+                            "result_code": "auth_failed",
+                            "display_msg": "请重新登录"
+                        }"""
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val cfg = testConfig(brand = "onvo")
+            val (runtime, _) = createRuntime(cfg, server.url("").toString().trimEnd('/'))
+            application { configureLocalHttpServer(runtime) }
+
+            val statusRes = client.get("/api/v1/vehicle/status") {
+                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
+            }
+            assertEquals(HttpStatusCode.Unauthorized, statusRes.status)
+            val err = LocalBackendJson.decodeFromString<ErrorBody>(statusRes.bodyAsText())
+            assertEquals("upstream_auth_failed", err.error)
+            assertTrue(err.message.orEmpty().contains("顶号"))
+            assertTrue(err.message.orEmpty().contains("短信登录"))
+            assertFalse(err.message.orEmpty().contains("987654321"))
+            assertEquals(0, runtime.stateStore.snapshotCount())
+
+            val stationRes = client.get("/api/v1/stations/PS-NIO-test/live") {
+                header(HttpHeaders.Authorization, "Bearer ${cfg.apiKey}")
+            }
+            assertEquals(HttpStatusCode.Unauthorized, stationRes.status)
+            val stationErr = LocalBackendJson.decodeFromString<ErrorBody>(stationRes.bodyAsText())
+            assertEquals("upstream_auth_failed", stationErr.error)
+            assertTrue(stationErr.message.orEmpty().contains("请重新登录"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun nioWidgetInfoForwardsUpstreamJson() = testApplication {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {

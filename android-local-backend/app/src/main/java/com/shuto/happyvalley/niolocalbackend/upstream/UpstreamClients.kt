@@ -1605,6 +1605,13 @@ class VehicleControlClient(
                 if (parsed != null) {
                     classifyUpstreamError(parsed)?.let { throw it }
                 }
+                if (resp.code == 401) {
+                    throw UpstreamApiException(
+                        401,
+                        "upstream_auth_failed",
+                        buildUpstreamAuthFailureMessage(subCode = null, displayMsg = null)
+                    )
+                }
                 throw UpstreamApiException(502, "vehicle_action_failed", "upstream vehicle response was rejected (HTTP ${resp.code})")
             }
 
@@ -2013,6 +2020,7 @@ class VehicleControlClient(
         }
 
         fun classifyUpstreamError(payload: JsonElement): UpstreamApiException? {
+            upstreamAuthFailureException(payload)?.let { return it }
             val (_, rawCode) = statusValue(payload, "result_code")
             val code = rawCode?.trim()?.lowercase() ?: return null
             return when (code) {
@@ -2083,6 +2091,104 @@ private fun defaultNoRetryClient(userAgent: String): OkHttpClient = OkHttpClient
     }
     .build()
 
+private val UPSTREAM_AUTH_FAILURE_CODES = setOf(
+    "auth_failed",
+    "token_expired",
+    "invalid_token",
+    "unauthorized"
+)
+
+internal fun buildUpstreamAuthFailureMessage(subCode: String?, displayMsg: String?): String {
+    val guide = "请在「设置 → 账号短信登录」重新验证"
+    return when {
+        subCode == "login_kicked" -> "账号登录已失效（可能在其他设备登录被顶号），$guide"
+        displayMsg != null -> "账号登录已失效：$displayMsg（$guide）"
+        else -> "账号登录已失效或 Token 已过期，$guide"
+    }
+}
+
+internal fun upstreamAuthFailureException(payload: JsonElement): UpstreamApiException? {
+    val obj = payload as? JsonObject
+    val rawCode = obj?.get("result_code").asStringOrNull()
+        ?: findUniqueString(payload, "result_code")
+        ?: return null
+    if (rawCode.trim().lowercase() !in UPSTREAM_AUTH_FAILURE_CODES) {
+        return null
+    }
+    val subCode = (obj?.get("err_data") as? JsonObject)
+        ?.get("sub_code")
+        .asStringOrNull()
+        ?.trim()
+        ?.lowercase()
+    val displayMsg = obj?.get("display_msg")
+        .asStringOrNull()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= 200 }
+    return UpstreamApiException(
+        httpStatus = 401,
+        errorCode = "upstream_auth_failed",
+        message = buildUpstreamAuthFailureMessage(subCode, displayMsg)
+    )
+}
+
+internal fun checkUpstreamAuthFailure(payload: JsonElement) {
+    upstreamAuthFailureException(payload)?.let { throw it }
+}
+
+private fun findUniqueString(element: JsonElement, key: String): String? {
+    val found = mutableListOf<String?>()
+    fun walk(node: JsonElement) {
+        when (node) {
+            is JsonObject -> {
+                for ((name, child) in node) {
+                    if (name == key) {
+                        found.add(child.asStringOrNull())
+                    }
+                    walk(child)
+                }
+            }
+            is JsonArray -> node.forEach { walk(it) }
+            else -> {}
+        }
+    }
+    walk(element)
+    return if (found.size == 1) found[0] else null
+}
+
+private fun executeJsonObject(
+    client: OkHttpClient,
+    request: Request,
+    requestLabel: String,
+    endpointLabel: String
+): JsonObject {
+    val response = try {
+        client.newCall(request).execute()
+    } catch (e: IOException) {
+        throw UpstreamApiException(502, "upstream_error", "$requestLabel failed: ${e.message}")
+    }
+    response.use { resp ->
+        val body = resp.body?.string().orEmpty()
+        val parsedObj = runCatching { LocalBackendJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        if (!resp.isSuccessful) {
+            if (parsedObj != null) {
+                checkUpstreamAuthFailure(parsedObj)
+            }
+            if (resp.code == 401) {
+                throw UpstreamApiException(
+                    401,
+                    "upstream_auth_failed",
+                    buildUpstreamAuthFailureMessage(subCode = null, displayMsg = null)
+                )
+            }
+            throw UpstreamApiException(502, "upstream_error", "$endpointLabel returned HTTP ${resp.code}")
+        }
+        val payload = parsedObj
+            ?: throw UpstreamApiException(502, "upstream_error", "$endpointLabel returned invalid JSON")
+        checkUpstreamAuthFailure(payload)
+        return payload
+    }
+}
+
 private fun executeJsonGet(
     client: OkHttpClient,
     url: HttpUrl,
@@ -2098,38 +2204,21 @@ private fun executeJsonGet(
     for ((name, value) in extraHeaders) {
         builder.header(name, value)
     }
-    val response = try {
-        client.newCall(builder.build()).execute()
-    } catch (e: IOException) {
-        throw UpstreamApiException(502, "upstream_error", "upstream request failed: ${e.message}")
-    }
-    response.use { resp ->
-        if (!resp.isSuccessful) {
-            throw UpstreamApiException(502, "upstream_error", "upstream endpoint returned HTTP ${resp.code}")
-        }
-        val body = resp.body?.string().orEmpty()
-        return runCatching { LocalBackendJson.parseToJsonElement(body).jsonObject }.getOrElse {
-            throw UpstreamApiException(502, "upstream_error", "upstream endpoint returned invalid JSON")
-        }
-    }
+    return executeJsonObject(
+        client = client,
+        request = builder.build(),
+        requestLabel = "upstream request",
+        endpointLabel = "upstream endpoint"
+    )
 }
 
-private fun executeEnvelopeRequest(client: OkHttpClient, request: Request): JsonObject {
-    val response = try {
-        client.newCall(request).execute()
-    } catch (e: IOException) {
-        throw UpstreamApiException(502, "upstream_error", "upstream station request failed: ${e.message}")
-    }
-    response.use { resp ->
-        if (!resp.isSuccessful) {
-            throw UpstreamApiException(502, "upstream_error", "upstream station endpoint returned HTTP ${resp.code}")
-        }
-        val body = resp.body?.string().orEmpty()
-        return runCatching { LocalBackendJson.parseToJsonElement(body).jsonObject }.getOrElse {
-            throw UpstreamApiException(502, "upstream_error", "upstream station endpoint returned invalid JSON")
-        }
-    }
-}
+private fun executeEnvelopeRequest(client: OkHttpClient, request: Request): JsonObject =
+    executeJsonObject(
+        client = client,
+        request = request,
+        requestLabel = "upstream station request",
+        endpointLabel = "upstream station endpoint"
+    )
 
 private fun decodeEncryptedEnvelopeData(envelope: JsonObject, brand: BrandProfile): JsonObject {
     val encryptType = envelope["encrypt_type"].asLongOrNull()?.toInt()

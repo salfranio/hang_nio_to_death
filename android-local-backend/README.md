@@ -26,7 +26,8 @@
 ### 已实连上游并完整提供的接口
 
 - **基础健康与事件流**：`GET /healthz`、`GET /api/v1/status`、`POST /api/v1/poll`（手动轮询当前车况与周边/最近换电站）、`GET /api/v1/events`（SSE 增量实时推送，支持 `Last-Event-ID` 断点续传）。
-- **认证接口与自动刷新回写**：`POST /api/v1/auth/sms`、`POST /api/v1/auth/login` 暴露给「换电助手」客户端发起短信验证码登录；登录成功后本地网关会自动更新运行中内存并加密回写新的 Bearer Token。
+- **短信登录与重启**　「换电助手」通过 `POST /api/v1/auth/sms` 和 `POST /api/v1/auth/login` 登录。本地网关先加密保存 Bearer Token，再让运行中的服务使用它。重启后端后可复用仍有效的凭据。当前没有自动续期，凭据过期、被撤销或已清除时需要重新登录。
+- **登录保存失败**　遇到 `HTTP 500 token_persistence_failed` 时，服务保留原内存凭据。请检查本机配置是否仍在、存储空间是否充足，再重新登录。若启动提示无法读取原配置，先重启应用重试，直接保存或重新导入会覆盖原配置。
 - **车辆信息、行程与 11 项远程车控**：
   - `GET /api/v1/vehicle/profile` & `/image`（含 `ETag` / `304` 与本地图片缓存）
   - `GET /api/v1/vehicle/status`、`/widget-info`、`/history`
@@ -40,6 +41,7 @@
 - **空列表洁净兜底**（保证客户端各页面切换稳定不崩溃）：`/api/v1/orders/active`、`/api/v1/swaps`、`/api/v1/energy/stats`、`/api/v1/coupons/available`、`/api/v1/vehicle/charging/current`、`/api/v1/vehicle/charging/sessions` 返回空列表或空统计；`/swaps/{id}` 与 `/vehicle/charging/sessions/{id}` 返回 `404`；`/vehicle/route/switch` 返回 `enabled: false`。
 - **明确返回 `HTTP 501 not_supported_in_local_backend`**：路线规划/一键发车机（`POST /api/v1/vehicle/route/plan`、`/send`、`/send/confirm`）、一键换电下单（`POST /api/v1/swap-orders`）、每日签到（`POST /api/v1/check-in`）。
 - **与云端 Rust 后端的结构差异**：本地网关仅在内存中与私有应用目录轻量缓存站点目录、车辆画像与最近快照，**不含** PostgreSQL 24 小时后台历史记录入库、多租户隔离、定时自动签到、充电功率长期曲线累积以及 MCP Server；如有这些需求请改用 [云端 Rust 后端](../backend/README.md)。
+- **充电曲线**　当前手机本地后端不会随车辆充电自动采集。接口返回空结果不代表车辆没有充电。[第二批第 13 项](../docs/android-audit-progress.md#13-手机本地后端自动充电采集) 记录了触发条件、采样建议和验收步骤，尚未实现。
 
 ---
 

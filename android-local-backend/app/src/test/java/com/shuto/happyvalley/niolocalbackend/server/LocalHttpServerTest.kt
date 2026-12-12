@@ -111,10 +111,7 @@ class LocalHttpServerTest {
         val okHttp = OkHttpClient()
         val vehicleClient = NioVehicleClient(config, brandProfile, { tokenRef.get() }, okHttp)
         val stationClient = NioStationClient(config, brandProfile, { tokenRef.get() }, okHttp, okHttp, okHttp)
-        val loginClient = NioLoginClient(config, brandProfile, { newTok ->
-            tokenRef.set(newTok)
-            onTokenUpdated(newTok)
-        }, okHttp)
+        val loginClient = NioLoginClient(config, brandProfile, loginTokenUpdater(tokenRef, onTokenUpdated), okHttp)
         val controlClient = if (withControl) {
             VehicleControlClient(
                 config = config,
@@ -629,6 +626,41 @@ class LocalHttpServerTest {
             assertEquals("vehicle_control_disabled", LocalBackendJson.decodeFromString<ErrorBody>(res.bodyAsText()).error)
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun smsLoginCannotActivateTokenWhenSavingFails() = testApplication {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().addHeader("Set-Cookie", "tgw_l7_route=route-abc; Path=/")
+                .setBody("""{"result_code":"success"}"""))
+            server.enqueue(MockResponse().setBody("""{"result_code":"success","data":{
+                "access_token":"fresh-login-token","refresh_token":"fresh-refresh-token",
+                "token_key":"tk","token_type":"bearer"}}"""))
+            server.start()
+            val config = testConfig()
+            val (runtime, tokenRef) = createRuntime(config, server.url("").toString().trimEnd('/'),
+                onTokenUpdated = { throw java.io.IOException("private storage detail") })
+            application { configureLocalHttpServer(runtime) }
+            val sms = client.post("/api/v1/auth/sms") {
+                header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"mobile":"13800138000"}""")
+            }
+            assertEquals(HttpStatusCode.OK, sms.status)
+            val challenge = LocalBackendJson.decodeFromString<NioSmsChallenge>(sms.bodyAsText())
+            val response = client.post("/api/v1/auth/login") {
+                header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"challenge_id":"${challenge.challengeId}","verification_code":"123456"}""")
+            }
+            assertEquals(HttpStatusCode.InternalServerError, response.status)
+            assertEquals(config.bearerToken, tokenRef.get())
+            val body = response.bodyAsText()
+            assertTrue(body.contains("token_persistence_failed"))
+            assertFalse(body.contains("private storage detail"))
+            assertFalse(body.contains("fresh-login-token"))
+            assertFalse(body.contains("fresh-refresh-token"))
         }
     }
 

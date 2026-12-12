@@ -6,11 +6,13 @@ import com.shuto.happyvalley.niolocalbackend.crypto.NioCrypto
 import com.shuto.happyvalley.niolocalbackend.model.HealthResponse
 import com.shuto.happyvalley.niolocalbackend.model.LocalBackendJson
 import com.shuto.happyvalley.niolocalbackend.model.ServiceStatus
+import com.shuto.happyvalley.niolocalbackend.upstream.UpstreamApiException
 import com.shuto.happyvalley.niolocalbackend.upstream.UpstreamClientBundle
 import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +31,28 @@ import java.io.File
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+internal fun loginTokenUpdater(
+    tokenRef: AtomicReference<String>,
+    persist: suspend (String) -> Unit,
+    onActivated: (String) -> Unit = {}
+): suspend (String) -> Unit {
+    val mutex = Mutex()
+    return { token ->
+        val normalized = LocalBackendConfig.normalizeBearerToken(token)
+        mutex.withLock {
+            try {
+                persist(normalized)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw UpstreamApiException(500, "token_persistence_failed", "登录凭据保存失败，请检查本机配置和可用空间后重新登录")
+            }
+            tokenRef.set(normalized)
+            onActivated(normalized)
+        }
+    }
+}
 
 data class ServerRuntimeState(
     val running: Boolean = false,
@@ -210,13 +234,10 @@ object LocalBackendController {
             bundle = UpstreamClientBundle(
                 config = validated,
                 tokenProvider = { tokenRef.get() },
-                onTokenUpdated = { newToken ->
-                    val normalized = LocalBackendConfig.normalizeBearerToken(newToken)
-                    tokenRef.set(normalized)
+                onTokenUpdated = loginTokenUpdater(tokenRef, onTokenRefreshed) { normalized ->
                     _runtimeState.update { state ->
                         state.copy(vehicleConfigured = hasLiveVehicle(validated, normalized))
                     }
-                    onTokenRefreshed(normalized)
                 }
             )
             val runtime = LocalServerRuntime(

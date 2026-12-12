@@ -1,8 +1,10 @@
 package com.shuto.happyvalley.niolocalbackend.storage
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.shuto.happyvalley.niolocalbackend.config.Brand
@@ -10,9 +12,12 @@ import com.shuto.happyvalley.niolocalbackend.config.LocalBackendConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -54,17 +59,18 @@ class ConfigValidationTest {
 
     private suspend fun withTempStore(
         cipher: SecretCipher = FakeSecretCipher(),
+        file: File = File(tempFolder.root, "prefs_${UUID.randomUUID()}.preferences_pb"),
         block: suspend (EncryptedConfigStore, DataStore<Preferences>) -> Unit
     ) {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         val dataStore = PreferenceDataStoreFactory.create(
-            scope = scope,
-            produceFile = { File(tempFolder.root, "prefs_${UUID.randomUUID()}.preferences_pb") }
+            storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { file.toOkioPath() },
+            scope = scope
         )
         try {
             block(EncryptedConfigStore(dataStore, cipher), dataStore)
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
@@ -152,6 +158,65 @@ class ConfigValidationTest {
             assertEquals("veh_001", updated.vehicleId)
             assertEquals("654321", updated.controlPin)
             assertEquals(sampleCertPem, updated.clientCertPem)
+        }
+    }
+
+    @Test
+    fun loginSurvivesReopeningTheSameStore() = runTest {
+        val file = File(tempFolder.root, "restart.preferences_pb")
+        val base = LocalBackendConfig(brand = "nio", apiKey = validApiKey, vehicleId = "veh_001",
+            deviceId = "abcdef0123456789abcdef0123456789", appId = "10002")
+        withTempStore(file = file) { store, _ ->
+            store.save(base).getOrThrow()
+            store.updateBearerToken("Bearer fresh_token")
+        }
+        withTempStore(file = file) { store, _ ->
+            val expected = LocalBackendConfig.validate(base).getOrThrow().copy(bearerToken = "fresh_token")
+            assertEquals(expected, store.currentConfig())
+            assertTrue(store.currentConfig().isVehicleConfigured)
+        }
+    }
+
+    @Test
+    fun lateLoginCannotRestoreClearedConfig() = runTest {
+        withTempStore { store, dataStore ->
+            store.save(LocalBackendConfig(apiKey = validApiKey)).getOrThrow()
+            store.clear()
+            assertTrue(runCatching { store.updateBearerToken("late_token") }.isFailure)
+            assertTrue(dataStore.data.first().asMap().isEmpty())
+        }
+    }
+
+    @Test
+    fun unreadableConfigIsNotReplacedByLogin() = runTest {
+        withTempStore { store, dataStore ->
+            val key = stringPreferencesKey("encrypted_config_v1")
+            dataStore.edit { it[key] = "unreadable" }
+            assertTrue(runCatching { store.updateBearerToken("late_token") }.isFailure)
+            assertEquals("unreadable", dataStore.data.first()[key])
+        }
+    }
+
+    @Test
+    fun emptyLoginTokenCannotEraseStoredToken() = runTest {
+        withTempStore { store, _ ->
+            store.save(LocalBackendConfig(brand = "nio", apiKey = validApiKey, bearerToken = "old_token")).getOrThrow()
+            assertTrue(runCatching { store.updateBearerToken("  ") }.isFailure)
+            assertEquals("old_token", store.currentConfig().bearerToken)
+        }
+    }
+
+    @Test
+    fun startupInitializesOnceAndPreservesUnreadableConfig() = runTest {
+        withTempStore { store, dataStore ->
+            val first = store.loadOrInitialize()
+            assertTrue(first.apiKey.isNotBlank())
+            assertTrue(first.controlApiKey.isNotBlank() && first.controlApiKey != first.apiKey)
+            assertEquals(first, store.loadOrInitialize())
+            val key = stringPreferencesKey("encrypted_config_v1")
+            dataStore.edit { it[key] = "unreadable" }
+            assertTrue(runCatching { store.loadOrInitialize() }.isFailure)
+            assertEquals("unreadable", dataStore.data.first()[key])
         }
     }
 

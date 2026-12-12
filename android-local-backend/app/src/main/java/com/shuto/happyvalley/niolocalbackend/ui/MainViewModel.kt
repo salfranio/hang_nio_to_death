@@ -13,6 +13,7 @@ import com.shuto.happyvalley.niolocalbackend.server.LocalBackendController
 import com.shuto.happyvalley.niolocalbackend.server.RequestLogEntry
 import com.shuto.happyvalley.niolocalbackend.server.ServerRuntimeState
 import com.shuto.happyvalley.niolocalbackend.service.LocalBackendService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -113,26 +114,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            val initialStored = configStore.currentConfig()
-            val bootstrap = if (
-                initialStored.apiKey.isBlank() &&
-                initialStored.controlApiKey.isBlank() &&
-                initialStored.bearerToken.isBlank() &&
-                initialStored.vehicleId.isBlank()
-            ) {
-                val generatedApi = LocalBackendConfig.generateRandomHexKey(32)
-                var generatedControl = LocalBackendConfig.generateRandomHexKey(32)
-                while (generatedControl == generatedApi) {
-                    generatedControl = LocalBackendConfig.generateRandomHexKey(32)
+            val bootstrap = try {
+                configStore.loadOrInitialize()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                formState.update {
+                    it.copy(errorMessage = "无法读取或初始化本机配置，请重启应用后重试。直接保存会覆盖原配置。")
                 }
-                configStore.save(
-                    initialStored.copy(
-                        apiKey = generatedApi,
-                        controlApiKey = generatedControl
-                    )
-                ).getOrElse { initialStored }
-            } else {
-                initialStored
+                LocalBackendConfig()
             }
 
             var lastObservedToken = bootstrap.bearerToken

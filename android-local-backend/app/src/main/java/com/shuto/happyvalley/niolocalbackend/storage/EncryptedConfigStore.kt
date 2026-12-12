@@ -115,16 +115,30 @@ class EncryptedConfigStore(
         .catch { err ->
             if (err is IOException) emit(emptyPreferences()) else throw err
         }
-        .map { prefs -> decodeConfig(prefs) }
+        .map { prefs -> runCatching { decodeConfig(prefs) }.getOrElse { LocalBackendConfig() } }
 
     suspend fun currentConfig(): LocalBackendConfig = configFlow.first()
+
+    suspend fun loadOrInitialize(): LocalBackendConfig {
+        val prefs = dataStore.edit { current ->
+            if (current[Keys.ENCRYPTED_CONFIG] != null) return@edit
+            val apiKey = LocalBackendConfig.generateRandomHexKey(32)
+            var controlKey = LocalBackendConfig.generateRandomHexKey(32)
+            while (controlKey == apiKey) controlKey = LocalBackendConfig.generateRandomHexKey(32)
+            val config = LocalBackendConfig(apiKey = apiKey, controlApiKey = controlKey)
+            current[Keys.ENCRYPTED_CONFIG] = encodeConfig(LocalBackendConfig.validate(config).getOrThrow())
+        }
+        return decodeConfig(prefs)
+    }
+
+    private fun encodeConfig(config: LocalBackendConfig): String =
+        cipher.encrypt(LocalBackendJson.encodeToString(LocalBackendConfig.serializer(), config))
 
     suspend fun save(config: LocalBackendConfig): Result<LocalBackendConfig> {
         val validated = LocalBackendConfig.validate(config).getOrElse {
             return Result.failure(it)
         }
-        val encoded = LocalBackendJson.encodeToString(LocalBackendConfig.serializer(), validated)
-        val encrypted = runCatching { cipher.encrypt(encoded) }.getOrElse {
+        val encrypted = runCatching { encodeConfig(validated) }.getOrElse {
             return Result.failure(it)
         }
         dataStore.edit { prefs ->
@@ -135,14 +149,13 @@ class EncryptedConfigStore(
 
     suspend fun updateBearerToken(token: String) {
         val normalized = LocalBackendConfig.normalizeBearerToken(token)
-        if (normalized.length > 4096 || normalized.any { it.isWhitespace() || it.isISOControl() }) {
-            throw IllegalArgumentException("Bearer Token 格式无效（不能包含空格或换行）")
+        if (normalized.isEmpty() || normalized.length > 4096 || normalized.any { it.isWhitespace() || it.isISOControl() }) {
+            throw IllegalArgumentException("Bearer Token 不能为空或包含空白字符")
         }
         dataStore.edit { prefs ->
             val current = decodeConfig(prefs)
             val updated = current.copy(bearerToken = normalized)
-            val encoded = LocalBackendJson.encodeToString(LocalBackendConfig.serializer(), updated)
-            prefs[Keys.ENCRYPTED_CONFIG] = cipher.encrypt(encoded)
+            prefs[Keys.ENCRYPTED_CONFIG] = encodeConfig(updated)
         }
     }
 
@@ -153,12 +166,7 @@ class EncryptedConfigStore(
     }
 
     private fun decodeConfig(prefs: Preferences): LocalBackendConfig {
-        val cipherText = prefs[Keys.ENCRYPTED_CONFIG].orEmpty()
-        if (cipherText.isBlank()) return LocalBackendConfig()
-        val plainJson = runCatching { cipher.decrypt(cipherText) }.getOrNull().orEmpty()
-        if (plainJson.isBlank()) return LocalBackendConfig()
-        return runCatching {
-            LocalBackendJson.decodeFromString(LocalBackendConfig.serializer(), plainJson)
-        }.getOrElse { LocalBackendConfig() }
+        val cipherText = checkNotNull(prefs[Keys.ENCRYPTED_CONFIG]) { "本机配置不存在" }
+        return LocalBackendJson.decodeFromString(LocalBackendConfig.serializer(), cipher.decrypt(cipherText))
     }
 }

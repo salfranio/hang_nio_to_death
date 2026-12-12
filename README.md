@@ -92,7 +92,7 @@
   - 原生系统扩展：**Glance 1×2 / 2×2 / 4×2 响应式桌面微件**、快捷设置磁贴（Quick Settings Tiles）与 Android 16（API 36）实时进度通知。
 - **独立安卓本地后端**：[android-local-backend/README.md](android-local-backend/README.md)
   - 基于 Kotlin + Ktor CIO 打造的手机端本地回环网关（`LocalBackendService` 前台服务），仅监听 `127.0.0.1`，不对外网或局域网暴露；
-  - Android Keystore 加密存放 API Key、车控 Key、Bearer Token、`Signing Salt`、PIN 及 mTLS PEM 证书，支持短信验证码登录自动刷新 Token、JSON/PEM 导入与实时日志排障。
+  - Android Keystore 加密存放 API Key、车控 Key、Bearer Token、`Signing Salt`、PIN 及 mTLS PEM 证书。短信登录后加密保存凭据，重启复用仍有效的 Token。支持 JSON/PEM 导入与实时日志排障。
 - **云端多品牌 Rust 后端**：[backend/README.md](backend/README.md) · [backend/docs/mcp.md](backend/docs/mcp.md)
   - 基于 Actix Web + PostgreSQL + Diesel；
   - 支持 `NIO_BRAND=nio` 与 `NIO_BRAND=onvo`（乐道 / Alps），已适配乐道 SHA-256 全链路签名、Poseidon `switch/cars`、`app-alps` 响应 AES 解密、`60/85 kWh` 电池包识别以及 `icar.onvo.cn:4430` mTLS 远程车控与证书签发工具链。
@@ -128,6 +128,8 @@ docker compose up -d --build
 
 ## 适配进度与路线图
 
+Android 各批次的实现范围、验收条件和验证记录见 [Android 审计与修复进度](docs/android-audit-progress.md)。
+
 ### 已完成（已基于 2025 款乐道 L90 实车验证）
 
 - [x] 乐道多品牌后端架构（`NIO_BRAND=onvo`、SHA-256 签名、`app-alps` 短信登录与响应 AES 解密）
@@ -140,6 +142,7 @@ docker compose up -d --build
 
 ### 进行中 / 待适配规划
 
+- [ ] [手机本地后端自动充电采集](docs/android-audit-progress.md#13-手机本地后端自动充电采集)（第二批第 13 项，计划支持充电识别、曲线记录和历史查询）
 - [ ] 乐道扩展远控能力（前备箱、尾门、车载冰箱、方向盘加热、遮阳帘、远程充电启停与 SOC 上限等）
 - [ ] 乐道一键换电下单适配（扩展 `battery_cap_level` 支持 `5=60 kWh` / `6=85 kWh` 并完成实车下单协议验证）
 - [ ] 乐道发送目的地到车机适配（调研 `POST /api/1/infotainment/push/poi`；原蔚来 `/app/api/pe/v1/route/send-vehicle` 在乐道端返回 404）

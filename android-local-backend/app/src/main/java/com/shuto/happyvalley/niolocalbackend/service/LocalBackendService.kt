@@ -75,9 +75,7 @@ class LocalBackendService : Service() {
                 )
             )
 
-            val onTokenRefreshed: suspend (String) -> Unit = { newToken ->
-                runCatching { store.updateBearerToken(newToken) }
-            }
+            val onTokenRefreshed: suspend (String) -> Unit = store::updateBearerToken
             val result = if (action == ACTION_RESTART) {
                 LocalBackendController.restart(config, filesDir, onTokenRefreshed)
             } else {

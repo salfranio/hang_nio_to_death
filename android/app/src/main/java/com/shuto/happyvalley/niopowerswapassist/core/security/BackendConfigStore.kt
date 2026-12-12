@@ -11,14 +11,18 @@ import com.shuto.happyvalley.niopowerswapassist.core.designsystem.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.URI
+import java.util.UUID
 
 private val Context.assistDataStore: DataStore<Preferences> by preferencesDataStore(name = "nio_assist_prefs")
 
 data class BackendConfig(
     val baseUrl: String = DEFAULT_BASE_URL,
     val apiKey: String = "",
-    val controlKey: String = ""
+    val controlKey: String = "",
+    internal val sourceId: String = ""
 ) {
     val isConfigured: Boolean
         get() = validateBaseUrl(baseUrl).isSuccess &&
@@ -113,11 +117,18 @@ data class UserPreferences(
     val preferredBatteryType: String = "全部"
 )
 
-class BackendConfigStore(
-    private val context: Context,
-    private val cipher: SecretCipher = AndroidKeystoreCipher()
+class BackendConfigStore internal constructor(
+    private val store: DataStore<Preferences>,
+    private val cipher: SecretCipher
 ) {
+    constructor(context: Context, cipher: SecretCipher = AndroidKeystoreCipher()) :
+        this(context.assistDataStore, cipher)
+
+    // Serialize credential changes with the repository's short cache commits, never network I/O.
+    internal val sourceLock = Mutex()
+
     private object Keys {
+        val SOURCE_ID = stringPreferencesKey("backend_source_id")
         val BASE_URL = stringPreferencesKey("backend_base_url")
         val API_KEY_ENC = stringPreferencesKey("backend_api_key_enc")
         val CONTROL_KEY_ENC = stringPreferencesKey("backend_control_key_enc")
@@ -127,11 +138,11 @@ class BackendConfigStore(
         val PREFERRED_BATTERY_TYPE = stringPreferencesKey("preferred_battery_type")
     }
 
-    val configFlow: Flow<BackendConfig> = context.assistDataStore.data.map { prefs ->
+    val configFlow: Flow<BackendConfig> = store.data.map { prefs ->
         decodeConfig(prefs)
     }
 
-    val preferencesFlow: Flow<UserPreferences> = context.assistDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferences> = store.data.map { prefs ->
         UserPreferences(
             designStyle = AppDesignStyle.fromKey(prefs[Keys.DESIGN_STYLE]),
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
@@ -140,7 +151,7 @@ class BackendConfigStore(
         )
     }
 
-    suspend fun currentConfig(): BackendConfig = decodeConfig(context.assistDataStore.data.first())
+    suspend fun currentConfig(): BackendConfig = decodeConfig(store.data.first())
 
     suspend fun currentPreferences(): UserPreferences = preferencesFlow.first()
 
@@ -149,28 +160,39 @@ class BackendConfigStore(
         val config = validated.getOrElse { return Result.failure(it) }
         val encApi = cipher.encrypt(config.apiKey)
         val encControl = if (config.controlKey.isEmpty()) "" else cipher.encrypt(config.controlKey)
-        context.assistDataStore.edit { prefs ->
-            prefs[Keys.BASE_URL] = config.baseUrl
-            prefs[Keys.API_KEY_ENC] = encApi
-            prefs[Keys.CONTROL_KEY_ENC] = encControl
+        val saved = sourceLock.withLock {
+            store.edit { prefs ->
+                val previous = decodeConfig(prefs)
+                if (previous.baseUrl != config.baseUrl || previous.apiKey != config.apiKey) {
+                    prefs[Keys.SOURCE_ID] = UUID.randomUUID().toString()
+                    prefs.remove(Keys.SELECTED_STATION_ID)
+                }
+                prefs[Keys.BASE_URL] = config.baseUrl
+                prefs[Keys.API_KEY_ENC] = encApi
+                prefs[Keys.CONTROL_KEY_ENC] = encControl
+            }
         }
-        return Result.success(config)
+        return Result.success(config.copy(sourceId = saved[Keys.SOURCE_ID].orEmpty()))
     }
 
     suspend fun clearBackendConfig() {
-        context.assistDataStore.edit { prefs ->
-            prefs.remove(Keys.API_KEY_ENC)
-            prefs.remove(Keys.CONTROL_KEY_ENC)
+        sourceLock.withLock {
+            store.edit { prefs ->
+                prefs.remove(Keys.API_KEY_ENC)
+                prefs.remove(Keys.CONTROL_KEY_ENC)
+                prefs.remove(Keys.SELECTED_STATION_ID)
+                prefs.remove(Keys.SOURCE_ID)
+            }
         }
     }
 
     suspend fun setDesignStyle(style: AppDesignStyle) {
-        context.assistDataStore.edit { it[Keys.DESIGN_STYLE] = style.key }
+        store.edit { it[Keys.DESIGN_STYLE] = style.key }
     }
 
     suspend fun toggleDesignStyle(): AppDesignStyle {
         var next = AppDesignStyle.CLASSIC
-        context.assistDataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = AppDesignStyle.fromKey(prefs[Keys.DESIGN_STYLE])
             next = if (current == AppDesignStyle.CLASSIC) AppDesignStyle.MATERIAL_YOU else AppDesignStyle.CLASSIC
             prefs[Keys.DESIGN_STYLE] = next.key
@@ -179,21 +201,24 @@ class BackendConfigStore(
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.assistDataStore.edit { it[Keys.THEME_MODE] = mode.key }
+        store.edit { it[Keys.THEME_MODE] = mode.key }
     }
 
     suspend fun setSelectedStationId(stationId: String) {
-        context.assistDataStore.edit { it[Keys.SELECTED_STATION_ID] = stationId.trim() }
+        store.edit { it[Keys.SELECTED_STATION_ID] = stationId.trim() }
     }
 
     suspend fun setPreferredBatteryType(batteryType: String) {
-        context.assistDataStore.edit { it[Keys.PREFERRED_BATTERY_TYPE] = batteryType }
+        store.edit { it[Keys.PREFERRED_BATTERY_TYPE] = batteryType }
     }
 
     private fun decodeConfig(prefs: Preferences): BackendConfig {
         val url = BackendConfig.sanitizeSecretInput(prefs[Keys.BASE_URL] ?: BackendConfig.DEFAULT_BASE_URL).trim()
         val apiKey = prefs[Keys.API_KEY_ENC]?.let { cipher.decrypt(it) }?.let(BackendConfig::sanitizeStoredSecret).orEmpty()
         val controlKey = prefs[Keys.CONTROL_KEY_ENC]?.let { cipher.decrypt(it) }?.let(BackendConfig::sanitizeStoredSecret).orEmpty()
-        return BackendConfig(baseUrl = url, apiKey = apiKey, controlKey = controlKey)
+        return BackendConfig(
+            baseUrl = url, apiKey = apiKey, controlKey = controlKey,
+            sourceId = prefs[Keys.SOURCE_ID].orEmpty()
+        )
     }
 }

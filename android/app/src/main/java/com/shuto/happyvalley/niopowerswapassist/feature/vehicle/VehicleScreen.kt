@@ -279,7 +279,7 @@ fun VehicleScreen(
                         val formatted = remember(ts) {
                             SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ts))
                         }
-                        NioMetricRow(label = "最近同步", value = formatted)
+                        NioMetricRow(label = "车况获取时间", value = formatted)
                     }
                 }
             }

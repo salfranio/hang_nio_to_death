@@ -162,7 +162,7 @@ fun TripTrackDetailScreen(
     }
 
     val trip = remember(tripId, state.trips) { viewModel.findTripById(tripId) }
-    val track = state.selectedTripTrack?.takeIf { it.journeyId == tripId || it.points.isNotEmpty() }
+    val track = state.selectedTripTrack?.takeIf { it.journeyId == tripId }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),

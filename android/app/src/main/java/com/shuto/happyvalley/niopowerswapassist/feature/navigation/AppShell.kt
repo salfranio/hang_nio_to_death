@@ -27,6 +27,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -38,6 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.shuto.happyvalley.niopowerswapassist.core.designsystem.LocalNioTokens
@@ -105,17 +109,48 @@ private sealed interface AppSubRoute {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+// Keep page state across rotations, but dispose its jobs and data on a source change.
+internal class VehiclePages : ViewModel(), ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+    private var revision: Long? = null
+
+    fun activate(current: Long) {
+        if (revision == current) return
+        viewModelStore.clear()
+        revision = current
+    }
+
+    override fun onCleared() = viewModelStore.clear()
+}
+
 @Composable
 fun NioAssistRoot(container: AppContainer) {
+    val revision by container.repository.dataRevision.collectAsStateWithLifecycle()
+    val pages: VehiclePages = viewModel()
+    val settingsVm: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(container.repository))
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    key(revision) {
+        pages.activate(revision)
+        VehicleContent(container, pages, settingsVm, selectedTabIndex) { selectedTabIndex = it }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VehicleContent(
+    container: AppContainer,
+    pages: ViewModelStoreOwner,
+    settingsVm: SettingsViewModel,
+    selectedTabIndex: Int,
+    selectTab: (Int) -> Unit
+) {
     val prefs by container.configStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = UserPreferences())
     val scope = rememberCoroutineScope()
 
-    val vehicleVm: VehicleViewModel = viewModel(factory = VehicleViewModel.Factory(container.repository))
-    val stationVm: StationViewModel = viewModel(factory = StationViewModel.Factory(container.repository))
-    val insightsVm: InsightsViewModel = viewModel(factory = InsightsViewModel.Factory(container.repository))
-    val routeVm: RouteViewModel = viewModel(factory = RouteViewModel.Factory(container.repository))
-    val settingsVm: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(container.repository))
+    val vehicleVm: VehicleViewModel = viewModel(viewModelStoreOwner = pages, factory = VehicleViewModel.Factory(container.repository))
+    val stationVm: StationViewModel = viewModel(viewModelStoreOwner = pages, factory = StationViewModel.Factory(container.repository))
+    val insightsVm: InsightsViewModel = viewModel(viewModelStoreOwner = pages, factory = InsightsViewModel.Factory(container.repository))
+    val routeVm: RouteViewModel = viewModel(viewModelStoreOwner = pages, factory = RouteViewModel.Factory(container.repository))
 
     var showControlSheet by remember { mutableStateOf(false) }
 
@@ -135,7 +170,6 @@ fun NioAssistRoot(container: AppContainer) {
                 )
             }
         }
-        var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
         val activeTab = TopTab.entries[selectedTabIndex]
         val backStack = remember { mutableStateListOf<AppSubRoute>() }
         val currentSubRoute = backStack.lastOrNull()
@@ -188,7 +222,7 @@ fun NioAssistRoot(container: AppContainer) {
                             val selected = index == selectedTabIndex
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { selectedTabIndex = index },
+                                onClick = { selectTab(index) },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
                                 label = { Text(tab.label) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -241,13 +275,13 @@ fun NioAssistRoot(container: AppContainer) {
                         viewModel = routeVm,
                         onOpenSettings = {
                             backStack.clear()
-                            selectedTabIndex = TopTab.SETTINGS.ordinal
+                            selectTab(TopTab.SETTINGS.ordinal)
                         }
                     )
                     null -> when (activeTab) {
                         TopTab.VEHICLE -> VehicleScreen(
                             viewModel = vehicleVm,
-                            onOpenSettings = { selectedTabIndex = TopTab.SETTINGS.ordinal },
+                            onOpenSettings = { selectTab(TopTab.SETTINGS.ordinal) },
                             onOpenControlSheet = { showControlSheet = true },
                             onOpenChargingCurve = { backStack.add(AppSubRoute.ChargingCurve(null)) },
                             onOpenTrips = { backStack.add(AppSubRoute.TripsList) },
@@ -256,11 +290,11 @@ fun NioAssistRoot(container: AppContainer) {
                         )
                         TopTab.STATION -> StationScreen(
                             viewModel = stationVm,
-                            onOpenSettings = { selectedTabIndex = TopTab.SETTINGS.ordinal }
+                            onOpenSettings = { selectTab(TopTab.SETTINGS.ordinal) }
                         )
                         TopTab.INSIGHTS -> InsightsScreen(
                             viewModel = insightsVm,
-                            onOpenSettings = { selectedTabIndex = TopTab.SETTINGS.ordinal },
+                            onOpenSettings = { selectTab(TopTab.SETTINGS.ordinal) },
                             onOpenChargingList = { backStack.add(AppSubRoute.ChargingList) },
                             onOpenTripsList = { backStack.add(AppSubRoute.TripsList) },
                             onOpenSwapsList = { backStack.add(AppSubRoute.SwapsList) }

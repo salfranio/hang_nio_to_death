@@ -2,7 +2,11 @@ package com.shuto.happyvalley.niopowerswapassist.core.network
 
 import com.shuto.happyvalley.niopowerswapassist.core.security.BackendConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -151,8 +155,15 @@ class BackendEventStreamClient(
     fun streamEvents(config: BackendConfig, lastEventId: String?): Flow<BackendServerEvent> = flow {
         val request = buildRequest(config, lastEventId)
         val call = client.newCall(request)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            call.cancel()
+        // Completion handlers run too late: the collector may be blocked in readUtf8Line.
+        // A child receives cancellation immediately and closes the socket from another IO worker.
+        currentCoroutineContext().ensureActive()
+        val cancellation = CoroutineScope(currentCoroutineContext()).launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
         }
         try {
             call.execute().use { response ->
@@ -180,8 +191,12 @@ class BackendEventStreamClient(
                     throw BackendEventStreamException.Ended()
                 }
             }
+        } catch (error: IOException) {
+            // Socket closure is expected on cancellation; keep actual network errors observable.
+            currentCoroutineContext().ensureActive()
+            throw error
         } finally {
-            cancelHandle?.dispose()
+            cancellation.cancel()
             call.cancel()
         }
     }.flowOn(Dispatchers.IO)

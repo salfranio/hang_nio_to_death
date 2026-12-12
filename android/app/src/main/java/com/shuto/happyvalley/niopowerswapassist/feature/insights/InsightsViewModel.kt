@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -207,8 +210,11 @@ class InsightsViewModel(
         }
     }
 
+    private var trackRequest: Job? = null
+
     fun loadTripTrack(journeyId: String) {
-        viewModelScope.launch {
+        trackRequest?.cancel()
+        trackRequest = viewModelScope.launch {
             local.update {
                 it.copy(
                     isLoadingTrack = true,
@@ -217,20 +223,24 @@ class InsightsViewModel(
                     errorMessage = null
                 )
             }
-            runCatching { repository.getTripTrack(journeyId) }
-                .onSuccess { track ->
-                    local.update { it.copy(isLoadingTrack = false, selectedTripTrack = track) }
+            try {
+                val track = repository.getTripTrack(journeyId)
+                ensureActive()
+                check(track.journeyId == journeyId) { "返回的轨迹与当前行程不匹配" }
+                local.update { it.copy(isLoadingTrack = false, selectedTripTrack = track) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
+                ensureActive()
+                val notFound = (err as? BackendApiException)?.errorCode == "trip_track_not_found"
+                local.update {
+                    it.copy(
+                        isLoadingTrack = false,
+                        tripTrackNotFound = notFound,
+                        errorMessage = if (notFound) null else (err.message ?: "读取行程轨迹失败")
+                    )
                 }
-                .onFailure { err ->
-                    val notFound = (err as? BackendApiException)?.errorCode == "trip_track_not_found"
-                    local.update {
-                        it.copy(
-                            isLoadingTrack = false,
-                            tripTrackNotFound = notFound,
-                            errorMessage = if (notFound) null else (err.message ?: "读取行程轨迹失败")
-                        )
-                    }
-                }
+            }
         }
     }
 

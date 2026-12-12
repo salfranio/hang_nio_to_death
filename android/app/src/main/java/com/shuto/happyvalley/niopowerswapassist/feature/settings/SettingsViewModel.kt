@@ -162,6 +162,9 @@ class SettingsViewModel(
                         baseUrlInput = cfg.baseUrl,
                         apiKeyInput = cfg.apiKey,
                         controlKeyInput = cfg.controlKey,
+                        serviceStatus = null,
+                        healthResult = null,
+                        pollResultMessage = null,
                         noticeMessage = "后端配置已加密保存（Android Keystore AES-256-GCM）",
                         errorMessage = null
                     )
